@@ -3,13 +3,14 @@ name: Server check
 on:
   workflow_dispatch:
   push:
-    paths: ['worker/**', 'wrangler.toml', '.github/workflows/server-check.yml']
+    paths: ['worker/**', 'web/**', 'wrangler.toml', '.github/workflows/server-check.yml']
 jobs:
   check:
     runs-on: ubuntu-latest
     env:
       URL: ${{ vars.TEACHLINK_CLOUD_URL || 'https://teachlink.sivaramanrajamanickam10.workers.dev' }}
     steps:
+      - uses: actions/checkout@v4
       - name: Wait for Cloudflare to finish deploying
         run: sleep 60
       - name: API answers with JSON
@@ -22,3 +23,8 @@ jobs:
       - name: Viewer page loads
         run: |
           curl -sf "$URL/" | grep -qi '<html' && echo "OK - viewer page is live"
+      - name: Deployed web files match this commit
+        run: |
+          for f in draw.js vmouse.js viewer.js; do
+            if curl -sf "$URL/$f" | cmp -s - "web/$f"; then echo "OK - $f is current"; else echo "::warning::$f on Cloudflare differs from this commit (old deploy?)"; fi
+          done
