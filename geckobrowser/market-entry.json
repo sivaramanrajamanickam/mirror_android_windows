@@ -6,10 +6,20 @@
   "summary": "Send pages and videos to the classroom PC",
   "description": "Show this page or YouTube video on the classroom PC, mirror your scrolling and typing there (Follow me), and run the class camera. Needs the TeachLink app.",
   "author": "TeachLink",
-  "url": "https://raw.githubusercontent.com/sivaramanrajamanickam/mirror_android_windows/main/geckobrowser/teachlink.user.js",
-  "sha256": "f0ff2d9101747e77f53df470a1334a0bdeb659ba10d2e062aae410bc31a1294a",
-  "permissions": ["GM_xmlhttpRequest", "GM_registerMenuCommand", "GM_getValue", "GM_setValue", "GM_notification"],
-  "matches": ["*://*/*"],
-  "tags": ["teaching", "classroom"],
+  "url": "scripts/teachlink.user.js",
+  "sha256": "0de95b2b02feedd5b1717ed3eaf713b95849c63150130ad12c3253a1df367e47",
+  "permissions": [
+    "GM_xmlhttpRequest",
+    "GM_registerMenuCommand",
+    "GM_getValue",
+    "GM_setValue"
+  ],
+  "matches": [
+    "*://*/*"
+  ],
+  "tags": [
+    "teaching",
+    "classroom"
+  ],
   "changelog": "First version."
 }

@@ -11,9 +11,9 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @grant        GM_notification
-// @downloadURL  https://raw.githubusercontent.com/sivaramanrajamanickam/mirror_android_windows/main/geckobrowser/teachlink.user.js
-// @updateURL    https://raw.githubusercontent.com/sivaramanrajamanickam/mirror_android_windows/main/geckobrowser/teachlink.user.js
+// @connect      localhost
+// @downloadURL  https://raw.githubusercontent.com/sivaramanrajamanickam/geckobrowser/main/market/scripts/teachlink.user.js
+// @updateURL    https://raw.githubusercontent.com/sivaramanrajamanickam/geckobrowser/main/market/scripts/teachlink.user.js
 // ==/UserScript==
 
 (function () {
