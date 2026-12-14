@@ -47,9 +47,9 @@ You need a free Cloudflare account (cloudflare.com, no card needed for the free 
 1. **Workers subdomain:** Cloudflare dashboard → *Workers & Pages* → pick your free `something.workers.dev` subdomain.
 2. **Deploy key:** My Profile → API Tokens → *Create Token* → template **Edit Cloudflare Workers** → create. Copy the token.
 3. **Account ID:** Workers & Pages overview page, right side.
-4. **TURN relay (for strict school networks):** dashboard → *Realtime* → *TURN Server* → create a TURN key. Copy its **Key ID** and **API token**.
+4. **TURN relay (optional, skip it if you like):** dashboard → *Realtime* → *TURN Server* → create a TURN key. Cloudflare asks for a payment method on file for this, even though the first 1,000 GB are free. Without TURN, when a network blocks the direct link, commands and files up to 25 MB still go through your free Worker; only screen mirroring needs the direct link.
 5. In this GitHub repo → Settings → Secrets and variables → Actions:
-   * Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `TURN_KEY_ID`, `TURN_KEY_API_TOKEN`
+   * Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (and, only if you made a TURN key, `TURN_KEY_ID`, `TURN_KEY_API_TOKEN`)
    * Variable: `TEACHLINK_CLOUD_URL` = `https://teachlink.<your-subdomain>.workers.dev`
 6. Re-run the build (Actions → Build TeachLink → Run workflow). It deploys the server and bakes the address into the APK and USB kit.
    (Or type the address in the app: More → Internet server, and in `TeachLink\config.js` on the USB.)

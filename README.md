@@ -9,7 +9,7 @@ Nothing is installed on the PC and no administrator rights are needed.
 | PC page | `web/` | Opens in Firefox on the PC: YouTube player, file/PDF viewer, phone screen with mouse & keyboard control, drawing, laser, presentation mode |
 | Firefox add-on | `firefox-addon/` | Lets the phone control other tabs (open, scroll, type, zoom, next slide), Follow me, browser-data import, **class camera** with REC badge |
 | USB kit | `usb/` | `START_TEACHLINK.bat` + launcher with crash-safe profile backup, Firefox settings, Office detection, start page that finds the phone |
-| Internet server | `worker/` | Free Cloudflare Worker for when phone and PC are on different networks (only setup messages; video goes peer-to-peer or via Cloudflare's free TURN) |
+| Internet server | `worker/` | Free Cloudflare Worker for when phone and PC are on different networks (setup messages; also relays commands and small files when a network blocks the direct link; video goes peer-to-peer or via optional Cloudflare TURN) |
 | GeckoBrowser | `geckobrowser/` | Userscript: Show on PC, Follow me, class camera from your own browser |
 
 ## Two ways to work

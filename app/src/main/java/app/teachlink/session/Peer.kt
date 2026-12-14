@@ -126,6 +126,7 @@ class Peer(
     }
 
     val ctlOpen get() = ctl.state() == DataChannel.State.OPEN
+    val bulkOpen get() = bulk.state() == DataChannel.State.OPEN
 
     fun sendCtl(o: JSONObject): Boolean {
         if (!ctlOpen) return false

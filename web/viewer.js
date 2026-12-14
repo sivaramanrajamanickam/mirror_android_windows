@@ -42,6 +42,7 @@ function waitScreen(title, text) { $('#waitTitle').textContent = title; $('#wait
 
 // ------------------------------------------------------------------ signalling
 let ws = null, wsBackoff = 1000, welcomed = false, iceServers = [];
+let restarts = 0, relayTimer = 0; // no TURN: after a few failed direct tries we just stay on the server relay
 let pc = null, ctl = null, bulk = null;
 
 async function resolvePin(pin) {
@@ -85,7 +86,10 @@ async function onSignal(m) {
       welcomed = true; iceServers = m.ice || [];
       $('#deviceName').textContent = m.device || 'Phone';
       history.replaceState(null, '', location.pathname + (room ? `?room=${room}` : ''));
-      newPeer(); show('main'); setStatus('Connecting…');
+      newPeer(); show('main'); setStatus('Connecting…'); restarts = 0;
+      send({ t: 'status' }); send({ t: 'fs-list' });
+      clearTimeout(relayTimer);
+      relayTimer = setTimeout(() => { if (!ctlOpen() && welcomed) setStatus('Connected through server', 'ok'); }, 8000);
       break;
     case 'offer': await onOffer(m.sdp); break;
     case 'ice': if (pc && m.c) pc.addIceCandidate(m.c).catch(() => {}); break;
@@ -94,6 +98,17 @@ async function onSignal(m) {
       if (!welcomed) waitScreen('Phone is offline', 'Open TeachLink on the phone and start a session with “Internet” ticked.');
       else setStatus('Phone offline', 'bad');
       break;
+    case 'rfile-begin': incoming.set(m.xid, { ...m, parts: [], got: 0 }); $('#fileLabel').textContent = `${m.name} · receiving…`; break;
+    case 'rfile-chunk': {
+      const f = incoming.get(m.xid); if (!f) break;
+      const bin = atob(m.d || ''); const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      f.parts.push(u8.buffer); f.got += u8.length;
+      if (f.size > 1e6) $('#fileLabel').textContent = `${f.name} · ${Math.round(100 * f.got / f.size)}%`;
+      break;
+    }
+    case 'rfile-end': { const f = incoming.get(m.xid); incoming.delete(m.xid); if (f) fileDone(f); break; }
+    case 'rfile-cancel': incoming.delete(m.xid); toast('File transfer stopped: ' + (m.why || ''), 'bad'); break;
     case 'bye': welcomed = false; waitScreen('Session ended', 'The phone ended the session. Start a new one on the phone to reconnect.'); break;
     default: onCtl(m); // commands can also arrive through signalling while the fast channel is starting
   }
@@ -109,7 +124,7 @@ function newPeer() {
     if (dc.label === 'ctl') {
       ctl = dc;
       dc.onopen = () => { setStatus('Connected', 'ok'); send({ t: 'status' }); send({ t: 'fs-list' }); };
-      dc.onclose = () => setStatus('Reconnecting…', 'bad');
+      dc.onclose = () => setStatus(ws && ws.readyState === 1 ? 'Connected through server' : 'Reconnecting…', ws && ws.readyState === 1 ? 'ok' : 'bad');
       dc.onmessage = (ev) => { try { onCtl(JSON.parse(ev.data)); } catch (err) { console.warn(err); } };
     } else if (dc.label === 'bulk') {
       bulk = dc; dc.binaryType = 'arraybuffer';
@@ -126,7 +141,10 @@ function newPeer() {
   };
   pc.onconnectionstatechange = () => {
     const s = pc.connectionState;
-    if (s === 'failed') { setStatus('Network changed, retrying…', 'bad'); sig({ t: 'restart' }); }
+    if (s === 'failed') {
+      if (restarts++ < 3) { setStatus('Network changed, retrying…', 'bad'); sig({ t: 'restart' }); }
+      else if (ws && ws.readyState === 1) setStatus('Connected through server', 'ok');
+    }
     if (s === 'connected') setStatus('Connected', 'ok');
   };
 }
@@ -461,7 +479,8 @@ function setMirroring(on) {
   if (on && view !== 'mirror' && wantMirror) setView('mirror');
 }
 let wantMirror = false;
-$('#btnMirror').onclick = () => { wantMirror = true; setView('mirror'); if (!mirroring) send({ t: 'mirror', on: true }); };
+function mirrorHint() { if (!ctlOpen() && restarts > 3) toast('Screen mirroring needs a direct link: put the PC and phone on the same Wi-Fi or hotspot. Commands still work.', 'bad', 7000); }
+$('#btnMirror').onclick = () => { mirrorHint(); wantMirror = true; setView('mirror'); if (!mirroring) send({ t: 'mirror', on: true }); };
 $('#mStop').onclick = () => { wantMirror = false; send({ t: 'mirror', on: false }); setView('home'); };
 $$('#mirrorBar [data-global]').forEach((b) => b.onclick = () => input({ k: 'global', a: b.dataset.global }));
 $('#mKeyboard').onclick = (e) => { keyboardOn = !keyboardOn; e.currentTarget.classList.toggle('on', keyboardOn); toast(keyboardOn ? 'Typing goes to the phone' : 'Typing stays on the PC', '', 1500); };
@@ -579,7 +598,7 @@ $$('[data-close]').forEach((b) => b.onclick = () => togglePanel(null));
 // Upload: PC -> phone over the bulk channel, with back-pressure so memory stays low.
 let upId = 1;
 async function upload(files) {
-  if (!bulk || bulk.readyState !== 'open') { toast('Not connected yet', 'bad'); return; }
+  if (!bulk || bulk.readyState !== 'open') return uploadRelay(files);
   for (const file of files) {
     const xid = upId++;
     bulk.send(JSON.stringify({ t: 'up-begin', xid, name: file.name, size: file.size }));
@@ -592,6 +611,25 @@ async function upload(files) {
       if (off % (CH * 32) === 0) $('#upProgress').textContent = `Sending ${file.name}: ${Math.round(100 * off / file.size)}%`;
     }
     bulk.send(JSON.stringify({ t: 'up-end', xid }));
+    $('#upProgress').textContent = `Sent ${file.name}`;
+  }
+}
+// No direct link (internet mode without TURN): send through the server in base64 pieces, max 25 MB.
+async function uploadRelay(files) {
+  if (!ws || ws.readyState !== 1 || !welcomed) { toast('Not connected yet', 'bad'); return; }
+  for (const file of files) {
+    if (file.size > 25 * 1048576) { toast(`“${file.name}” is over 25 MB. Big files need a direct link (same Wi-Fi or hotspot).`, 'bad', 6000); continue; }
+    const xid = upId++;
+    sig({ t: 'up-begin', xid, name: file.name, size: file.size });
+    const CH = 96 * 1024; let off = 0;
+    while (off < file.size) {
+      while (ws.bufferedAmount > 2 << 20) await new Promise((r) => setTimeout(r, 100));
+      const u8 = new Uint8Array(await file.slice(off, off + CH).arrayBuffer());
+      let bin = ''; for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+      sig({ t: 'up-chunk', xid, d: btoa(bin) }); off += u8.length;
+      $('#upProgress').textContent = `Sending ${file.name}: ${Math.round(100 * off / file.size)}%`;
+    }
+    sig({ t: 'up-end', xid });
     $('#upProgress').textContent = `Sent ${file.name}`;
   }
 }

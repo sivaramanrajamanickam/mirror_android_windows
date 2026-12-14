@@ -43,6 +43,8 @@ interface SignalLink {
     val kind: String // "direct" or "internet"
     fun send(o: JSONObject)
     fun close()
+    /** Bytes waiting to go out, so big relayed files can slow down instead of piling up in memory. */
+    fun queued(): Long = 0
 }
 
 class Viewer(val id: String, var name: String, var link: SignalLink) {
@@ -52,6 +54,8 @@ class Viewer(val id: String, var name: String, var link: SignalLink) {
     fun signal(o: JSONObject) = runCatching { link.send(o) }
     /** Commands go on the fast peer-to-peer channel when open, otherwise through signalling. */
     fun send(o: JSONObject) { if (peer?.sendCtl(o) != true) signal(o) }
+    /** True when files can go on the fast peer-to-peer channel; otherwise they are relayed (internet mode). */
+    val bulkOpen get() = peer?.bulkOpen == true
 }
 
 data class ViewerInfo(val id: String, val name: String, val via: String, val approved: Boolean, val connection: String)
@@ -196,6 +200,8 @@ object Hub {
             "answer" -> v.peer?.onAnswer(m.getString("sdp"))
             "ice" -> v.peer?.addIce(m.getJSONObject("c"))
             "restart" -> v.peer?.let { it.pc.restartIce() }
+            "up-begin", "up-end", "up-cancel" -> Transfers.onBulkText(v, m)
+            "up-chunk" -> Transfers.onRelayChunk(v, m)
             else -> if (v.approved) onCtl(v, m)
         }
     }

@@ -19,8 +19,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Internet mode: the phone keeps a WebSocket open to your free Cloudflare worker, which only passes
- * small setup messages between the phone and PCs. Video and files then go peer-to-peer, or through
- * Cloudflare's TURN relay when a network blocks direct links. The worker never sees the video.
+ * small setup messages between the phone and PCs. Video and files then go peer-to-peer (or through
+ * Cloudflare TURN if you set it up). When a network blocks direct links and there is no TURN, commands
+ * and files up to 25 MB are passed through this same WebSocket instead; only mirroring needs the direct link.
  */
 class CloudSignal(private val base: String) {
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
@@ -34,6 +35,7 @@ class CloudSignal(private val base: String) {
         override val kind = "internet"
         override fun send(o: JSONObject) { ws?.send(JSONObject().put("t", "msg").put("to", vid).put("m", o).toString()) }
         override fun close() { ws?.send(JSONObject().put("t", "kick").put("vid", vid).toString()); links.remove(vid) }
+        override fun queued(): Long = ws?.queueSize() ?: 0
     }
 
     fun connect() = Hub.scope.launch {
