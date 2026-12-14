@@ -25,7 +25,23 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         // Internet-mode server address, baked in at build time when the repo variable is set.
-        buildConfigField("String", "DEFAULT_CLOUD_URL", "\"${System.getenv("TEACHLINK_CLOUD_URL") ?: ""}\"")
+        buildConfigField("String", "DEFAULT_CLOUD_URL", "\"${System.getenv("TEACHLINK_CLOUD_URL")?.takeIf { it.isNotBlank() } ?: ""}\"")
+    }
+
+    // lite: installs from a download (no Accessibility service, so Play Protect allows it).
+    // full: adds "PC controls the phone"; install it with adb from a PC.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("lite") {
+            dimension = "edition"
+            isDefault = true
+            buildConfigField("Boolean", "PC_CONTROL", "false")
+        }
+        create("full") {
+            dimension = "edition"
+            versionNameSuffix = "-full"
+            buildConfigField("Boolean", "PC_CONTROL", "true")
+        }
     }
 
     buildTypes {

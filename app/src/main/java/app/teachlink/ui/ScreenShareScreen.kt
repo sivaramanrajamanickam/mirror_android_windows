@@ -78,29 +78,38 @@ fun ScreenShareScreen(modifier: Modifier, onStartShare: () -> Unit) {
             Text("Changes take full effect the next time you start sharing.", style = MaterialTheme.typography.bodySmall)
         }
 
-        Section("PC control", "Lets the PC mouse and keyboard tap, swipe and type on the phone while sharing.") {
-            if (!a11y) {
-                Text("Step 1: switch on \"TeachLink PC control\" in Accessibility settings (Installed apps / Downloaded apps).", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = {
-                    ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }) { Text("Open Accessibility settings") }
-            } else Text("✓ Accessibility service is on", color = Mint)
-            SwitchRow("Allow PC control now", control, if (control) "The PC can control the phone" else "PC input is ignored", enabled = a11y) {
-                Prefs.setControlEnabled(it); Hub.broadcastStatus()
+        if (app.teachlink.BuildConfig.PC_CONTROL) {
+            Section("PC control", "Lets the PC mouse and keyboard tap, swipe and type on the phone while sharing.") {
+                if (!a11y) {
+                    Text("Step 1: switch on \"TeachLink PC control\" in Accessibility settings (Installed apps / Downloaded apps).", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = {
+                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }) { Text("Open Accessibility settings") }
+                } else Text("✓ Accessibility service is on", color = Mint)
+                SwitchRow("Allow PC control now", control, if (control) "The PC can control the phone" else "PC input is ignored", enabled = a11y) {
+                    Prefs.setControlEnabled(it); Hub.broadcastStatus()
+                }
+                SwitchRow("Only in my allowed apps", onlyAllowed, "Choose the apps in More > Apps the PC may control") {
+                    Prefs.setOnlyAllowedApps(it)
+                }
             }
-            SwitchRow("Only in my allowed apps", onlyAllowed, "Choose the apps in More > Apps the PC may control") {
-                Prefs.setOnlyAllowedApps(it)
-            }
-        }
 
-        Section("Typing from the PC", "Most apps work automatically on Android 13+. If an app ignores typing, use the TeachLink keyboard.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }) { Text("Enable keyboard") }
-                OutlinedButton(onClick = {
-                    ctx.getSystemService(android.view.inputmethod.InputMethodManager::class.java).showInputMethodPicker()
-                }) { Text("Switch keyboard") }
+            Section("Typing from the PC", "Most apps work automatically on Android 13+. If an app ignores typing, use the TeachLink keyboard.") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }) { Text("Enable keyboard") }
+                    OutlinedButton(onClick = {
+                        ctx.getSystemService(android.view.inputmethod.InputMethodManager::class.java).showInputMethodPicker()
+                    }) { Text("Switch keyboard") }
+                }
+            }
+        } else {
+            Section("PC control", "This is TeachLink (standard). The PC can see your screen but not tap or type on it.") {
+                Text("Google Play Protect blocks downloaded apps that can control the phone, so that part is in TeachLink Full. " +
+                    "To get it, install the Full APK from a PC with a USB cable (adb install). The steps are in the setup guide. " +
+                    "Commands, YouTube, files, the class camera and Drive all work here without it.",
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
         Text("Secure screens (banking apps, passwords, some video apps) stay black or blocked; that is Android protecting you.",

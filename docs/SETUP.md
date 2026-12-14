@@ -4,13 +4,28 @@ Everything below is free. Parts marked *optional* can be skipped and added later
 
 ## 1. Phone app
 
-1. Download `teachlink-apk` from the latest GitHub Actions run, unzip, and install the APK (allow "install unknown apps" for your browser/files app).
+1. Download `teachlink-apk` from the latest GitHub Actions run, unzip, and install **TeachLink.apk** (allow "install unknown apps" for your browser/files app).
+   This standard edition has everything except "PC controls the phone". Google Play Protect blocks downloaded apps that can control the phone, so that part is only in **TeachLink Full**; see *1b* below.
 2. Open TeachLink and allow notifications.
 3. **PC control (for the Phone screen mode):** Screen tab → *Open Accessibility settings* → *Downloaded/Installed apps* → **TeachLink PC control** → On.
    Then switch **Allow PC control now** on in the Screen tab whenever you want the PC to control the phone.
 4. **Apps the PC may control:** More tab → tick YouTube, Chrome, Classroom... With *Only in my allowed apps* on (default), the PC can only tap/type inside those apps.
 5. *Optional:* Files tab → **All files access**, so the shared folder is a normal folder (`Internal storage/TeachLink`) you can see in any file manager.
 6. *Optional:* if an app ignores typing from the PC, Screen tab → *Enable keyboard* → turn on **TeachLink PC typing**, then use *Switch keyboard* when needed.
+
+## 1b. TeachLink Full (*optional*: PC mouse/keyboard controls the phone)
+
+Play Protect's scam protection (Malaysia since April 2026) blocks internet-downloaded apps that use Accessibility.
+Installing from a PC over USB ("adb") is allowed. It installs over the standard edition and keeps your settings.
+
+1. Download `teachlink-full-apk` from the same GitHub Actions run, and Google's **SDK Platform-Tools for Windows** (a zip from developer.android.com; no install or admin needed). Unzip both, for example onto the USB stick.
+2. Phone: Settings → About phone → Version → tap **Build number** 7 times (Developer options on). Then Settings → Additional settings → Developer options → turn on **USB debugging**.
+   On Oppo/ColorOS also turn off **Disable permission monitoring** if the install fails.
+3. Plug the phone into the PC and tap **Allow** on the "Allow USB debugging?" prompt.
+4. In the platform-tools folder, click the address bar, type `cmd`, press Enter, then run:
+   `adb install -r path\to\TeachLink-Full.apk`
+   It says **Success** when done. You can turn USB debugging off again afterwards.
+5. TeachLink → Screen → PC control → **Open Accessibility settings** → switch on *TeachLink PC control*.
 
 ## 2. USB stick
 
