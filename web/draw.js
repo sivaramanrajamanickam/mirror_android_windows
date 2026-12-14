@@ -11,22 +11,68 @@
   window.TLDraw = function TLDraw(opts) {
     opts = opts || {};
     const strokes = [];
-    let cv = null, g = null, live = null, mouseOn = false, bg = '';
+    let cv = null, g = null, wrap = null, bar = null, grip = null, live = null, mouseOn = false, bg = '';
+    // Where the board sits, as fractions of the screen. Full screen by default; as a window it can be
+    // moved and resized from the phone, or with the PC mouse (drag the top bar / the corner).
+    const frame = { x: 0, y: 0, w: 1, h: 1 };
+    const isFull = () => frame.w >= 0.999 && frame.h >= 0.999;
     const style = { tool: 'pen', color: '#ef4444', width: 5 };
 
     function ensure() {
       if (cv && cv.isConnected) return;
-      cv = document.createElement('canvas');
       const parent = opts.parent || document.documentElement;
-      cv.style.cssText = (opts.parent ? 'position:absolute;left:0;top:0;width:100%;height:100%;' : 'position:fixed;left:0;top:0;width:100vw;height:100vh;') +
-        `z-index:${opts.z || 2147483646};pointer-events:none;touch-action:none;cursor:crosshair`;
-      parent.append(cv);
+      wrap = document.createElement('div');
+      wrap.style.cssText = (opts.parent ? 'position:absolute;' : 'position:fixed;') +
+        `z-index:${opts.z || 2147483646};pointer-events:none;box-sizing:border-box;overflow:hidden`;
+      cv = document.createElement('canvas');
+      cv.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;touch-action:none;cursor:crosshair';
+      bar = document.createElement('div');
+      bar.textContent = '\u2725  Board: drag to move';
+      bar.style.cssText = 'position:absolute;left:0;right:0;top:0;height:26px;background:#1e1b4bd9;color:#fff;font:600 13px system-ui;' +
+        'display:none;align-items:center;justify-content:center;cursor:move;pointer-events:auto;user-select:none;touch-action:none';
+      grip = document.createElement('div');
+      grip.style.cssText = 'position:absolute;right:0;bottom:0;width:28px;height:28px;cursor:nwse-resize;pointer-events:auto;display:none;touch-action:none;' +
+        'background:linear-gradient(135deg,transparent 50%,#6366f1 50%);border-bottom-right-radius:12px';
+      wrap.append(cv, bar, grip);
+      parent.append(wrap);
+      dragger(bar, (dx, dy, f0) => { frame.x = clamp(f0.x + dx, 0, 1 - frame.w); frame.y = clamp(f0.y + dy, 0, 1 - frame.h); });
+      dragger(grip, (dx, dy, f0) => { frame.w = clamp(f0.w + dx, 0.15, 1 - frame.x); frame.h = clamp(f0.h + dy, 0.15, 1 - frame.y); });
+      applyFrame();
       g = cv.getContext('2d');
       // Keep the drawing surface the size of its box (a canvas doesn't stretch by itself).
       if (window.ResizeObserver) new ResizeObserver(() => size()).observe(cv);
       size();
     }
     function box() { return cv.getBoundingClientRect(); }
+    const clamp = (v, a, b) => Math.min(Math.max(v, a), Math.max(a, b));
+    function area() { const p = opts.parent; return p ? p.getBoundingClientRect() : { width: innerWidth, height: innerHeight }; }
+    function applyFrame() {
+      if (!wrap) return;
+      const u = opts.parent ? ['%', '%'] : ['vw', 'vh'];
+      wrap.style.left = frame.x * 100 + u[0]; wrap.style.top = frame.y * 100 + u[1];
+      wrap.style.width = frame.w * 100 + u[0]; wrap.style.height = frame.h * 100 + u[1];
+      const full = isFull();
+      wrap.style.borderRadius = full ? '0' : '12px';
+      wrap.style.boxShadow = full ? 'none' : '0 12px 40px #0008';
+      wrap.style.outline = full || bg ? 'none' : '3px dashed #6366f1';
+      bar.style.display = grip.style.display = full ? 'none' : 'flex';
+    }
+    // PC mouse: drag the board's bar or corner.
+    function dragger(el, fn) {
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation(); el.setPointerCapture && el.setPointerCapture(e.pointerId);
+        const a = area(), sx = e.clientX, sy = e.clientY, f0 = { ...frame };
+        const mv = (ev) => { fn((ev.clientX - sx) / a.width, (ev.clientY - sy) / a.height, f0); applyFrame(); };
+        const up = () => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
+        el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+      });
+    }
+    function setFrame(f) {
+      ensure();
+      const w = clamp(+f.w || 1, 0.15, 1), h = clamp(+f.h || 1, 0.15, 1);
+      frame.w = w; frame.h = h; frame.x = clamp(+f.x || 0, 0, 1 - w); frame.y = clamp(+f.y || 0, 0, 1 - h);
+      applyFrame(); show(true);
+    }
     function size() {
       if (!cv) return;
       const r = box(), d = window.devicePixelRatio || 1;
@@ -115,7 +161,7 @@
       if (live && live.tool !== 'eraser' && (live.pts.length > 1 || live.tool === 'pen' || live.tool === 'marker')) strokes.push(live);
       live = null; redraw();
     }
-    function show(on) { ensure(); cv.style.display = on ? 'block' : 'none'; }
+    function show(on) { ensure(); wrap.style.display = on ? 'block' : 'none'; }
 
     // PC mouse drawing (TeachLink page's Draw button).
     function onDown(e) { if (!mouseOn) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); const r = box(); start((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, style); }
@@ -134,9 +180,12 @@
       show,
       count: () => strokes.length,
       // '' draws over the screen; a colour (e.g. '#ffffff', '#fdf6e3') gives a blank board.
-      setBoard(color) { ensure(); bg = /^#[0-9a-f]{3,8}$/i.test(color || '') ? color : ''; if (bg) show(true); redraw(); },
+      setBoard(color) { ensure(); bg = /^#[0-9a-f]{3,8}$/i.test(color || '') ? color : ''; if (bg) show(true); applyFrame(); redraw(); },
       board: () => bg,
-      // Commands from the phone: op = start (x, y, tool, color, width), move (pts), end, undo, clear, hide.
+      // Board size and place: {x, y, w, h} as fractions of the screen; {x:0,y:0,w:1,h:1} = full screen.
+      setFrame, frame: () => ({ ...frame }),
+      // Commands from the phone: op = start (x, y, tool, color, width), move (pts), end, undo, clear, hide,
+      // board (color), frame (x, y, w, h).
       handle(c) {
         switch (c.op) {
           case 'start': start(+c.x, +c.y, c); break;
@@ -146,6 +195,7 @@
           case 'clear': this.clear(); break;
           case 'hide': this.clear(); this.setBoard(''); show(false); break;
           case 'board': this.setBoard(c.color); break;
+          case 'frame': setFrame(c); break;
         }
       },
     };

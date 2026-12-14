@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.Stroke as DashStroke
+import androidx.compose.ui.graphics.PathEffect
 import app.teachlink.session.Commands
 
 private val tools = listOf("pen" to "✏️ Pen", "marker" to "🖍️ Marker", "box" to "▭ Box", "circle" to "◯ Circle",
@@ -61,6 +65,10 @@ fun DrawSection() {
     var live by remember { mutableStateOf<Mark?>(null) }
     var tick by remember { mutableStateOf(0) } // forces a redraw while a stroke grows
     var board by remember { mutableStateOf("") }
+    // Board place on the PC screen (fractions). Full screen by default.
+    var frame by remember { mutableStateOf(Rect(0f, 0f, 1f, 1f)) }
+    val full = frame.width >= 0.999f && frame.height >= 0.999f
+    fun sendFrame(r: Rect) { frame = r; sendCmd(Commands.drawFrame(r.left, r.top, r.width, r.height)) }
 
     Section("Draw on the PC", "Pen, marker, box, circle, arrow and line on whatever the PC shows. Works on the TeachLink page and other tabs.") {
         Text("Background", style = MaterialTheme.typography.labelMedium)
@@ -69,6 +77,22 @@ fun DrawSection() {
                 FilterChip(board == hex, { board = hex; sendCmd(Commands.drawBoard(hex)) }, label = { Text(label) },
                     leadingIcon = { if (hex.isNotEmpty()) Box(Modifier.size(14.dp).clip(CircleShape).background(parse(hex)).border(1.dp, Color(0x33000000), CircleShape)) })
             }
+        }
+        Text("Board size", style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(full, { sendFrame(Rect(0f, 0f, 1f, 1f)) }, label = { Text("⛶ Full screen") })
+            FilterChip(!full, { if (full) sendFrame(Rect(0.2f, 0.15f, 0.8f, 0.85f)) }, label = { Text("▣ Window") })
+            if (!full) {
+                FilterChip(false, { sendFrame(Rect(0f, 0f, 0.5f, 1f)) }, label = { Text("Left half") })
+                FilterChip(false, { sendFrame(Rect(0.5f, 0f, 1f, 1f)) }, label = { Text("Right half") })
+                FilterChip(false, { sendFrame(Rect(0.2f, 0.15f, 0.8f, 0.85f)) }, label = { Text("Centre") })
+                FilterChip(false, { sendFrame(Rect(0.62f, 0.05f, 0.98f, 0.5f)) }, label = { Text("Corner") })
+            }
+        }
+        if (!full) {
+            Text("Drag the box to move the board on the PC. Drag its corner dot to resize. (On the PC you can also drag the board's top bar and corner.)",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            BoardPlacer(frame, board) { r, send -> if (send) sendFrame(r) else frame = r }
         }
         Text("Tool and colour", style = MaterialTheme.typography.labelMedium)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -85,7 +109,7 @@ fun DrawSection() {
             }
         }
         Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(if (board.isEmpty()) Color(0xFFE2E8F0) else parse(board))
+            Modifier.fillMaxWidth().aspectRatio((16f * frame.width / (9f * frame.height)).coerceIn(0.5f, 3.5f)).clip(RoundedCornerShape(14.dp)).background(if (board.isEmpty()) Color(0xFFE2E8F0) else parse(board))
                 .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(14.dp))
                 .pointerInput(tool, color, width) {
                     awaitEachGesture {
@@ -138,6 +162,55 @@ fun DrawSection() {
 }
 
 private fun parse(hex: String) = Color(android.graphics.Color.parseColor(hex))
+
+/** A small picture of the PC screen with the board on it: drag the board to move it, drag its corner to resize. */
+@Composable
+private fun BoardPlacer(frame: Rect, board: String, onChange: (Rect, Boolean) -> Unit) {
+    val current by androidx.compose.runtime.rememberUpdatedState(frame)
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF0F172A))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val w = size.width.toFloat(); val h = size.height.toFloat()
+                    val f0 = current
+                    val corner = Offset(f0.right * w, f0.bottom * h)
+                    val resize = (down.position - corner).getDistance() < 36.dp.toPx()
+                    val inside = f0.contains(Offset(down.position.x / w, down.position.y / h))
+                    if (!resize && !inside) return@awaitEachGesture
+                    down.consume()
+                    var r = f0; var lastSend = down.uptimeMillis
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        val dx = (c.position.x - down.position.x) / w; val dy = (c.position.y - down.position.y) / h
+                        r = if (resize) {
+                            val nw = (f0.width + dx).coerceIn(0.15f, 1f - f0.left); val nh = (f0.height + dy).coerceIn(0.15f, 1f - f0.top)
+                            Rect(f0.left, f0.top, f0.left + nw, f0.top + nh)
+                        } else {
+                            val nx = (f0.left + dx).coerceIn(0f, 1f - f0.width); val ny = (f0.top + dy).coerceIn(0f, 1f - f0.height)
+                            Rect(nx, ny, nx + f0.width, ny + f0.height)
+                        }
+                        c.consume()
+                        val send = c.uptimeMillis - lastSend >= 50
+                        if (send) lastSend = c.uptimeMillis
+                        onChange(r, send)
+                    }
+                    onChange(r, true)
+                }
+            },
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val tl = Offset(frame.left * size.width, frame.top * size.height)
+            val sz = Size(frame.width * size.width, frame.height * size.height)
+            drawRect(if (board.isEmpty()) Color(0x556366F1) else parse(board), tl, sz)
+            drawRect(Color(0xFF6366F1), tl, sz, style = DashStroke(width = 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))))
+            drawCircle(Color(0xFF6366F1), 10.dp.toPx(), Offset(tl.x + sz.width, tl.y + sz.height))
+        }
+        Text("PC screen", Modifier.align(Alignment.BottomStart).padding(8.dp), color = Color(0xFF64748B), style = MaterialTheme.typography.labelSmall)
+    }
+}
 
 private fun eraseNear(marks: MutableList<Mark>, p: Offset, w: Float) {
     val near = w * 0.03f

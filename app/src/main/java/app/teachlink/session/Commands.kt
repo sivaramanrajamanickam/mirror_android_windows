@@ -43,6 +43,8 @@ object Commands {
     /** Class lock on the PC: close other browsers (via the USB launcher) and/or close tabs the phone didn't open. */
     fun lock(browsers: Boolean? = null, tabs: Boolean? = null) = cmd("lock", "browsers" to browsers, "tabs" to tabs)
     fun drawBoard(color: String) = cmd("draw", "op" to "board", "color" to color)
+    /** Where the board sits on the PC screen, as fractions (0..1). Full screen = 0, 0, 1, 1. */
+    fun drawFrame(x: Float, y: Float, w: Float, h: Float) = cmd("draw", "op" to "frame", "x" to r4(x), "y" to r4(y), "w" to r4(w), "h" to r4(h))
     private fun r4(v: Float) = Math.round(v * 10000) / 10000.0
     /** Class camera on the PC: op = video-start, video-stop, photos-start, photos-stop, snap, list, delete, delete-all. */
     fun camera(op: String, intervalSec: Int? = null, file: String? = null) =
