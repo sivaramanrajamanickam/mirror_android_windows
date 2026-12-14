@@ -81,10 +81,13 @@ object DriveSync {
     }
 
     /** Returns false when it should be retried later. */
-    suspend fun syncNow(ctx: Context): Boolean = lock.withLock {
+    // Network calls must never run on the main thread ("Sync now" button, sign-in): always hop to IO.
+    suspend fun syncNow(ctx: Context): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { syncLocked(ctx) }
+
+    private suspend fun syncLocked(ctx: Context): Boolean = lock.withLock {
         if (!Prefs.driveSyncOn) return true
         val auth = runCatching { GoogleAuth.authorize(ctx, Prefs.driveEmail) }.getOrElse {
-            _status.value = "Google sign-in failed: ${it.message}"; return false
+            _status.value = "Google sign-in failed: ${it.message ?: it.javaClass.simpleName}"; return false
         }
         if (auth.hasResolution()) { _needsSignIn.value = true; _status.value = "Sign in to Google again (tap Drive)"; return true }
         _needsSignIn.value = false
@@ -98,7 +101,7 @@ object DriveSync {
         } catch (e: AuthExpired) {
             GoogleAuth.clearToken(ctx, token); _status.value = "Sign-in expired, retrying"; false
         } catch (e: Exception) {
-            Log.w(TAG, "sync failed", e); _status.value = "Sync failed: ${e.message?.take(80)}"; false
+            Log.w(TAG, "sync failed", e); _status.value = "Sync failed: ${(e.message ?: e.javaClass.simpleName).take(80)}"; false
         }
     }
 
@@ -106,7 +109,10 @@ object DriveSync {
      * Link to the Google Docs/Sheets/Slides version of an Office file in the shared folder,
      * uploading and converting it first if needed. Used when the PC has no Microsoft Office.
      */
-    suspend fun googleUrlFor(ctx: Context, name: String): String = lock.withLock {
+    suspend fun googleUrlFor(ctx: Context, name: String): String =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { googleUrlLocked(ctx, name) }
+
+    private suspend fun googleUrlLocked(ctx: Context, name: String): String = lock.withLock {
         val lf = SharedFolder.resolve(name)?.takeIf { it.isFile } ?: error("File not found on the phone")
         val (gType, _) = office[extOf(name).trimStart('.').lowercase()] ?: error("Not a Word, Excel or PowerPoint file")
         val auth = GoogleAuth.authorize(ctx, Prefs.driveEmail)
