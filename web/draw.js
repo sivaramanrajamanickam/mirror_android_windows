@@ -18,10 +18,12 @@
       if (cv && cv.isConnected) return;
       cv = document.createElement('canvas');
       const parent = opts.parent || document.documentElement;
-      cv.style.cssText = (opts.parent ? 'position:absolute;inset:0;' : 'position:fixed;left:0;top:0;width:100vw;height:100vh;') +
+      cv.style.cssText = (opts.parent ? 'position:absolute;left:0;top:0;width:100%;height:100%;' : 'position:fixed;left:0;top:0;width:100vw;height:100vh;') +
         `z-index:${opts.z || 2147483646};pointer-events:none;touch-action:none;cursor:crosshair`;
       parent.append(cv);
       g = cv.getContext('2d');
+      // Keep the drawing surface the size of its box (a canvas doesn't stretch by itself).
+      if (window.ResizeObserver) new ResizeObserver(() => size()).observe(cv);
       size();
     }
     function box() { return cv.getBoundingClientRect(); }
