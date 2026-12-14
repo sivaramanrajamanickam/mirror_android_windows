@@ -108,6 +108,22 @@ fun FilesScreen(modifier: Modifier, act: MainActivity, onGoogleSignIn: () -> Uni
             } else {
                 Text("Account: ${Prefs.driveEmail ?: "Google"}", style = MaterialTheme.typography.bodySmall)
                 Text(driveStatus, style = MaterialTheme.typography.bodySmall)
+                val fid by DriveSync.folderId.collectAsState()
+                val link = fid?.let { "https://drive.google.com/drive/folders/$it" }
+                if (link == null) Text("The folder link appears here after the first sync. Tap Sync now.", style = MaterialTheme.typography.bodySmall)
+                else {
+                    Text(link, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
+                        }) { Text("Open in Drive") }
+                        OutlinedButton(onClick = {
+                            ctx.getSystemService(android.content.ClipboardManager::class.java)
+                                .setPrimaryClip(android.content.ClipData.newPlainText("TeachLink Drive folder", link))
+                            android.widget.Toast.makeText(ctx, "Link copied", android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text("Copy link") }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { scope.launch { DriveSync.syncNow(ctx) } }) { Text("Sync now") }
                     OutlinedButton(onClick = { Prefs.driveSyncOn = false; syncOn = false; DriveSync.cancel(ctx) }) { Text("Turn off") }

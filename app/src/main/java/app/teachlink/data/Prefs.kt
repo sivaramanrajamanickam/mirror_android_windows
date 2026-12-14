@@ -80,6 +80,11 @@ object Prefs {
         get() = sp.getInt("port", 8765)
         set(v) = sp.edit().putInt("port", v).apply()
 
+    /** Id of the "TeachLink" folder in Drive, saved after the first sync so the app can link to it. */
+    var driveFolderId: String?
+        get() = sp.getString("driveFolderId", null)
+        set(v) = sp.edit().putString("driveFolderId", v).apply()
+
     var driveEmail: String?
         get() = sp.getString("driveEmail", null)
         set(v) = sp.edit().putString("driveEmail", v).apply()

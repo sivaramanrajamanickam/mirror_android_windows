@@ -38,6 +38,9 @@ object DriveSync {
     private val lock = Mutex()
     private val _status = MutableStateFlow("Not set up")
     val status: StateFlow<String> = _status
+    private val _folderId = MutableStateFlow(Prefs.driveFolderId)
+    /** The Drive folder's id (null until the first successful sync). */
+    val folderId: StateFlow<String?> = _folderId
     private val _needsSignIn = MutableStateFlow(false)
     val needsSignIn: StateFlow<Boolean> = _needsSignIn
 
@@ -155,6 +158,7 @@ object DriveSync {
 
     private fun runSync(api: DriveApi): Int {
         val folder = api.ensureFolder("TeachLink")
+        if (Prefs.driveFolderId != folder) { Prefs.driveFolderId = folder; _folderId.value = folder }
         val state = load()
         val remote = api.list(folder)
         val byId = remote.associateBy { it.id }
