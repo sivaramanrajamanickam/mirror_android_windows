@@ -1,0 +1,24 @@
+name: Server check
+# Quick check that the internet-mode server on Cloudflare answers (the API part, not just the web page).
+on:
+  workflow_dispatch:
+  push:
+    paths: ['worker/**', 'wrangler.toml', '.github/workflows/server-check.yml']
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      URL: ${{ vars.TEACHLINK_CLOUD_URL || 'https://teachlink.sivaramanrajamanickam10.workers.dev' }}
+    steps:
+      - name: Wait for Cloudflare to finish deploying
+        run: sleep 60
+      - name: API answers with JSON
+        run: |
+          set -u
+          echo "GET $URL/api/pin/123456"
+          body=$(curl -s -w '\nHTTP %{http_code} %{content_type}' "$URL/api/pin/123456")
+          echo "$body"
+          echo "$body" | grep -q 'PIN not found' && echo "OK: server part is live" || { echo "::error::The API did not answer. Only the web page may be deployed."; exit 1; }
+      - name: Viewer page loads
+        run: |
+          curl -sf "$URL/" | grep -qi '<html' && echo "OK - viewer page is live"
