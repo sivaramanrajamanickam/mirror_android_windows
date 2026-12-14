@@ -4,7 +4,7 @@
 const $ = (s) => document.querySelector(s);
 const SEGMENT_MS = 2 * 60 * 1000; // short files: pulling the USB loses at most the current 2 minutes
 let stream = null, recorder = null, segTimer = 0, photoTimer = 0, busy = Promise.resolve();
-const st = { video: false, photos: false, interval: 60 };
+const st = { video: false, photos: false, live: false, interval: 60 };
 let returnTo = null;
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -40,7 +40,7 @@ function stopStream() { clearTimeout(idleTimer); if (stream) stream.getTracks().
 // After a single photo, keep the camera ready for 3 minutes so the next "Photo now" is instant and
 // needs no new permission question; then switch it off (the webcam light goes out).
 let idleTimer = 0;
-function idleStop() { clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!st.video && !st.photos) stopStream(); }, 3 * 60 * 1000); }
+function idleStop() { clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!st.video && !st.photos && !st.live) { stopStream(); update(); } }, 3 * 60 * 1000); }
 
 async function save(blob, name) {
   const { day } = stamp();
@@ -67,7 +67,7 @@ function segment() {
 function stopVideo() {
   st.video = false; clearTimeout(segTimer);
   if (recorder && recorder.state === 'recording') recorder.stop();
-  recorder = null; if (!st.photos) stopStream(); update();
+  recorder = null; if (!st.photos && !st.live) stopStream(); update();
 }
 
 // ---------------------------------------------------------------- photos
@@ -85,7 +85,28 @@ async function startPhotos(sec) {
   st.interval = sec; st.photos = true; clearInterval(photoTimer);
   await snap(); photoTimer = setInterval(snap, sec * 1000); update();
 }
-function stopPhotos() { st.photos = false; clearInterval(photoTimer); if (!st.video) stopStream(); update(); }
+function stopPhotos() { st.photos = false; clearInterval(photoTimer); if (!st.video && !st.live) stopStream(); update(); }
+
+// ---------------------------------------------------------------- live view (show the camera big on the PC screen)
+let liveBack = null;
+async function liveOn() {
+  liveBack = returnTo; returnTo = null; // stay in front while the class watches
+  await ensureStream(false);
+  st.live = true; document.body.classList.add('live'); update();
+}
+function liveOff() {
+  st.live = false; document.body.classList.remove('live');
+  if (!st.video && !st.photos) stopStream();
+  if (liveBack != null) { browser.runtime.sendMessage({ t: 'camera-ready-return', returnTo: liveBack }); liveBack = null; }
+  update();
+}
+// Everything off: stop video, photos and live view, and release the webcam (its light goes out).
+function allOff() {
+  if (st.video) stopVideo();
+  if (st.photos) stopPhotos();
+  if (st.live) liveOff();
+  stopStream(); update();
+}
 
 // ---------------------------------------------------------------- state + reporting
 async function listFiles() {
@@ -95,11 +116,12 @@ async function listFiles() {
   for (const d of items.slice(0, 100)) { const li = document.createElement('li'); li.textContent = d.filename.split(/[\\/]/).slice(-2).join('/') + ` · ${Math.round(d.fileSize / 1024)} KB`; $('#list').append(li); }
   report({ files: items.map((d) => ({ id: String(d.id), name: d.filename.split(/[\\/]/).slice(-2).join('/'), size: d.fileSize })) });
 }
-function report(extra = {}) { browser.runtime.sendMessage({ t: 'camera-state', state: { recording: st.video, photos: st.photos, interval: st.interval, ...extra } }); }
+function report(extra = {}) { browser.runtime.sendMessage({ t: 'camera-state', state: { recording: st.video, photos: st.photos, live: st.live, on: !!(stream && stream.active), interval: st.interval, ...extra } }); }
 function update() {
   browser.storage.local.set({ rec: { ...st } });
   $('#dot').classList.toggle('on', st.video || st.photos);
-  $('#stateText').textContent = st.video ? 'Recording video' + (st.photos ? ' + timed photos' : '') : st.photos ? `Photo every ${$('#interval').selectedOptions[0].text.replace('Every ', '')}` : 'Camera off';
+  $('#bLive').textContent = st.live ? 'Hide live view' : '🎥 Show camera live on screen';
+  $('#stateText').textContent = st.live && !st.video && !st.photos ? 'Live view' : st.video ? 'Recording video' + (st.photos ? ' + timed photos' : '') : st.photos ? `Photo every ${$('#interval').selectedOptions[0].text.replace('Every ', '')}` : 'Camera off';
   $('#bVideo').textContent = st.video ? '■ Stop video' : '● Record video';
   $('#bPhotos').textContent = st.photos ? 'Stop timed photos' : 'Start timed photos';
   document.title = (st.video || st.photos ? '● ' : '') + 'TeachLink class camera';
@@ -111,6 +133,9 @@ $('#bSnap').onclick = () => snap().catch(() => {});
 $('#bPhotos').onclick = () => (st.photos ? stopPhotos() : startPhotos(+$('#interval').value).catch(() => {}));
 $('#interval').onchange = () => { if (st.photos) startPhotos(+$('#interval').value); };
 $('#bRefresh').onclick = listFiles;
+$('#bLive').onclick = () => (st.live ? liveOff() : liveOn().catch(() => {}));
+$('#bOff').onclick = allOff;
+$('#liveClose').onclick = liveOff;
 
 // Commands from the phone (through the add-on).
 browser.runtime.onMessage.addListener((m) => {
@@ -121,6 +146,7 @@ browser.runtime.onMessage.addListener((m) => {
     'video-start': () => startVideo(), 'video-stop': () => stopVideo(), snap: () => snap(),
     'photos-start': () => { if (c.interval) $('#interval').value = String(c.interval); return startPhotos(+(c.interval || $('#interval').value)); },
     'photos-stop': () => stopPhotos(),
+    'live-on': () => liveOn(), 'live-off': () => liveOff(), off: () => allOff(),
   }[c.op];
   if (run) busy = busy.then(run).catch(() => {});
 });

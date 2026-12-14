@@ -44,6 +44,8 @@ fun CameraSection() {
     val ev by Hub.lastPcEvent.collectAsState()
     var recording by remember { mutableStateOf(false) }
     var photos by remember { mutableStateOf(false) }
+    var live by remember { mutableStateOf(false) }
+    var camOn by remember { mutableStateOf(false) }
     var interval by remember { mutableIntStateOf(60) }
     var files by remember { mutableStateOf(emptyList<Triple<String, String, Long>>()) }
     var confirmAll by remember { mutableStateOf(false) }
@@ -54,6 +56,7 @@ fun CameraSection() {
         val e = ev ?: return@LaunchedEffect
         if (e.optString("kind") != "camera") return@LaunchedEffect
         recording = e.optBoolean("recording"); photos = e.optBoolean("photos")
+        live = e.optBoolean("live"); camOn = e.optBoolean("on", recording || photos || live)
         if (e.has("interval")) interval = e.optInt("interval", interval)
         error = e.optString("error").ifEmpty { null }
         e.optJSONArray("files")?.let { a ->
@@ -68,6 +71,12 @@ fun CameraSection() {
                 color = Rose, fontWeight = FontWeight.SemiBold)
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        SwitchRow("Show camera live on the PC screen", live, "Big live picture from the webcam, e.g. to show a book or worksheet to the class. Nothing is saved.") {
+            live = it; sendCmd(Commands.camera(if (it) "live-on" else "live-off"))
+        }
+        OutlinedButton(onClick = { sendCmd(Commands.camera("off")); live = false }, Modifier.fillMaxWidth(), enabled = camOn || recording || photos || live) {
+            Text(if (camOn || recording || photos || live) "Turn the camera off" else "Camera is off")
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             if (!recording) Button(onClick = { sendCmd(Commands.camera("video-start")) }, Modifier.weight(1f),

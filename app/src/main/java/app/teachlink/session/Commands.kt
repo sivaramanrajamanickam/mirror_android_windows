@@ -22,6 +22,8 @@ object Commands {
     fun zoom(op: String) = cmd("zoom", "op" to op)
     fun type(text: String) = cmd("type", "text" to text)
     fun key(k: String) = cmd("key", "key" to k)
+    /** Go to a website (or search) in the PC's current tab, like typing in the address bar. */
+    fun go(text: String) = cmd("go", "text" to text)
     fun yt(op: String, value: Double? = null) = cmd("yt", "op" to op, "v" to value)
     fun media(op: String) = cmd("media", "op" to op)
     fun blank(on: Boolean) = cmd("blank", "on" to on)

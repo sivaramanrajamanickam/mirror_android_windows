@@ -65,9 +65,17 @@
       case 'draw': drawLayer.handle(c); break;
       case 'mouse': vmouse.handle(c); break;
       case 'scroll': scroller().scrollBy({ top: (c.dy || 1) * innerHeight * 0.8, behavior: 'smooth' }); break;
-      case 'type': if (!typeText(c.text || '')) badgeNote('Click a text box on the PC first'); break;
+      case 'type':
+        if (!typeText(c.text || '')) { addr += c.text || ''; addrNote(); }
+        break;
       case 'key': {
         const el = document.activeElement;
+        // No text box selected: the typed words work like the address bar (Enter = go / search).
+        if (!editable(el) && addr) {
+          if (c.key === 'Enter') { browser.runtime.sendMessage({ t: 'go', text: addr }); addr = ''; addrNote(); break; }
+          if (c.key === 'Backspace') { addr = addr.slice(0, -1); addrNote(); break; }
+          if (c.key === 'Escape') { addr = ''; addrNote(); break; }
+        }
         if (c.key === 'Backspace' && editable(el)) document.execCommand('delete');
         else if (c.key === 'Enter' && el && el.form && el.tagName === 'INPUT') { key('Enter', el); el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); }
         else key(c.key, el);
@@ -139,6 +147,18 @@
     const sh = badgeHost._sh;
     sh.querySelector('.t').textContent = rec.video ? 'REC' : 'CAMERA';
     sh.querySelector('.s').textContent = rec.video ? 'Class is being recorded' : `Photo every ${rec.interval >= 60 ? rec.interval / 60 + ' min' : rec.interval + 's'}`;
+  }
+  // Words typed from the phone while no text box is selected (Firefox's own address bar can't be
+  // typed into by add-ons, so this little bar stands in for it).
+  let addr = '', addrEl = null;
+  function addrNote() {
+    if (!addr) { if (addrEl) addrEl.remove(); addrEl = null; return; }
+    if (!addrEl) {
+      addrEl = document.createElement('div');
+      addrEl.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1e1b4b;color:#fff;padding:12px 18px;border-radius:14px;font:18px system-ui;box-shadow:0 8px 30px #0008;max-width:80vw';
+      document.documentElement.append(addrEl);
+    }
+    addrEl.textContent = '🔎 ' + addr + '   ·   press ⏎ on the phone to go';
   }
   function badgeNote(text) {
     const n = document.createElement('div'); n.textContent = text;

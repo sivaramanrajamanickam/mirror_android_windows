@@ -240,6 +240,9 @@ function runCmd(c) {
       if (ext) toExt({ t: 'cmd', cmd: c });
       else send({ t: 'pc', ev: { kind: 'camera', error: 'The class camera needs the TeachLink Firefox add-on from the USB kit.' } });
       break;
+    case 'go':
+      if (ext) toExt({ t: 'cmd', cmd: c }); else openUrl(toUrl(c.text));
+      break;
     case 'lock':
       if (ext) toExt({ t: 'cmd', cmd: c });
       else toast('Class lock needs the TeachLink Firefox add-on.', 'bad', 6000);
@@ -251,6 +254,15 @@ function runCmd(c) {
       else runLocal(c);
       break;
   }
+}
+
+// Words typed from the phone while no box is selected act like the address bar.
+let addr = '';
+function toUrl(text) {
+  const t = (text || '').trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(t)) return 'https://' + t;
+  return 'https://www.google.com/search?q=' + encodeURIComponent(t);
 }
 
 // Phone touchpad -> pointer on this page (other tabs: the add-on draws it there).
@@ -274,12 +286,19 @@ function runLocal(c) {
       break;
     case 'type': {
       const el = document.activeElement;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) el.setRangeText(c.text, el.selectionStart, el.selectionEnd, 'end');
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) { el.setRangeText(c.text, el.selectionStart, el.selectionEnd, 'end'); el.dispatchEvent(new Event('input', { bubbles: true })); }
+      else { addr += c.text || ''; toast('🔎 ' + addr + ' · press ⏎ on the phone to go', 'ok', 8000); }
       break;
     }
-    case 'key':
+    case 'key': {
+      const el = document.activeElement, box = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+      if (!box && addr && c.key === 'Enter') { openUrl(toUrl(addr)); addr = ''; break; }
+      if (!box && addr && c.key === 'Backspace') { addr = addr.slice(0, -1); if (addr) toast('🔎 ' + addr, 'ok', 8000); break; }
+      if (box && c.key === 'Backspace') { document.execCommand('delete'); break; }
+      if (box && c.key === 'Enter' && el.form) { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); break; }
       if (c.key === 'Enter' && view === 'player') ytCmd({ op: 'toggle' });
       break;
+    }
     case 'follow': if (c.op === 'url') openUrl(c.url); break;
   }
 }

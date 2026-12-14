@@ -30,6 +30,12 @@ async function setLock(c) {
   pcEvent({ kind: 'lock', browsers: lock.browsers, tabs: lock.tabs });
 }
 
+function toUrl(text) {
+  const t = (text || '').trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(t)) return 'https://' + t;
+  return 'https://www.google.com/search?q=' + encodeURIComponent(t);
+}
 function toViewer(msg) { if (viewerTab != null) browser.tabs.sendMessage(viewerTab, { to: 'viewer', msg }).catch(() => {}); }
 function toast(msg, kind) { toViewer({ t: 'toast', msg, kind }); }
 function pcEvent(ev) { toViewer({ t: 'pc-event', ev }); }
@@ -45,6 +51,7 @@ browser.runtime.onMessage.addListener((m, sender) => {
   if (m.t === 'from-viewer') { if (sender.tab) viewerTab = sender.tab.id; handle(m.msg); return; }
   if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) { browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }).then((t) => allowedTabs.add(t.id)); return; }
   if (m.t === 'nav' && sender.tab && ['back', 'forward', 'reload'].includes(m.op)) { tabOp(m.op); return; }
+  if (m.t === 'go' && sender.tab && m.text) { browser.tabs.update(sender.tab.id, { url: toUrl(m.text) }); return; }
   if (m.t === 'camera-state') { pcEvent({ kind: 'camera', ...m.state }); return; }
   if (m.t === 'camera-front' && sender.tab) { return browser.tabs.update(sender.tab.id, { active: true }).then(() => true); }
   if (m.t === 'camera-ready-return') { if (m.returnTo != null) browser.tabs.update(m.returnTo, { active: true }).catch(() => {}); return; }
@@ -68,6 +75,12 @@ async function handle(msg) {
         break;
       }
       case 'tab': await tabOp(c.op); break;
+      case 'go': {
+        const t = await activeTab();
+        if (!t || t.id === viewerTab) { const nt = await browser.tabs.create({ url: toUrl(c.text), active: true }); allowedTabs.add(nt.id); }
+        else await browser.tabs.update(t.id, { url: toUrl(c.text) });
+        break;
+      }
       case 'zoom': {
         const t = await activeTab(); if (!t) break;
         if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
@@ -171,6 +184,7 @@ async function importData(c) {
 // ------------------------------------------------------------------ class camera
 async function camera(c) {
   if (['list', 'delete', 'delete-all'].includes(c.op)) { await files(c); return; }
+  if ((c.op === 'off' || c.op === 'live-off') && (cameraTab == null || !(await browser.tabs.get(cameraTab).catch(() => null)))) { pcEvent({ kind: 'camera', recording: false, photos: false, live: false, on: false }); return; }
   const prev = await activeTab();
   // (Re)open the camera page in front if it isn't there, so Firefox can ask for the camera (tick "Remember").
   if (cameraTab != null && !(await browser.tabs.get(cameraTab).catch(() => null))) cameraTab = null;

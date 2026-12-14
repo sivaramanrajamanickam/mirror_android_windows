@@ -20,6 +20,9 @@
   select { width: 100%; padding: 10px; border-radius: 10px; background: #24213f; color: #fff; border: 0; font: inherit; margin: 4px 0 8px; }
   label.row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
   .first { background: #3730a3; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  body.live video#preview { position: fixed; inset: 0; width: 100vw; height: 100vh; aspect-ratio: auto; object-fit: contain; border-radius: 0; z-index: 10; }
+  #liveClose { display: none; position: fixed; top: 16px; right: 16px; width: auto; z-index: 11; background: #000a; }
+  body.live #liveClose { display: block; }
   ul { padding: 0; list-style: none; max-height: 260px; overflow: auto; margin: 6px 0; } li { font-size: 13px; padding: 4px 0; color: #c7c9e6; }
 </style>
 </head>
@@ -34,6 +37,9 @@
     <p id="err" style="color:#fda4af"></p>
   </div>
   <div class="card">
+    <button id="bLive" class="primary">🎥 Show camera live on screen</button>
+    <button id="bOff">⏻ Turn camera off</button>
+    <hr style="border-color:#2a2845">
     <button id="bVideo" class="rec">● Record video</button>
     <label class="row"><input type="checkbox" id="withSound" checked> Record sound too</label>
     <button id="bSnap">📷 Take a photo now</button>
@@ -51,6 +57,7 @@
     <button id="bRefresh">Refresh list</button>
   </div>
 </div>
+<button id="liveClose">✕ Close live view</button>
 <script src="camera.js"></script>
 </body>
 </html>

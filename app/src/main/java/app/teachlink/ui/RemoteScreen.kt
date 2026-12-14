@@ -128,7 +128,7 @@ fun RemoteScreen(modifier: Modifier) {
             }
         }
 
-        Section("Type on the PC", "Goes into the box you clicked on the PC page.") {
+        Section("Type on the PC", "Goes into the box you clicked on the PC page. If no box is selected, it works like the address bar: press ⏎ to go to that website or search. (Firefox's own address bar can't take typing from the phone.)") {
             OutlinedTextField(
                 typed, { typed = it }, Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -138,6 +138,9 @@ fun RemoteScreen(modifier: Modifier) {
                 PadButton("Send text", null, Modifier.weight(2f)) { if (typed.isNotEmpty()) { sendCmd(Commands.type(typed)); typed = "" } }
                 PadButton("⌫", null, Modifier.weight(1f)) { sendCmd(Commands.key("Backspace")) }
                 PadButton("", Icons.AutoMirrored.Filled.KeyboardReturn, Modifier.weight(1f)) { sendCmd(Commands.key("Enter")) }
+            }
+            PadButton("Go to this website / search on the PC", null, Modifier.fillMaxWidth()) {
+                if (typed.isNotBlank()) { sendCmd(Commands.go(typed.trim())); typed = "" }
             }
         }
 
