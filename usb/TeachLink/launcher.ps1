@@ -20,13 +20,32 @@ function Say($text, $title = 'TeachLink', $icon = 'Information') {
 
 # ---------------------------------------------------------------- find Firefox Portable
 $ff = $null
-foreach ($name in 'FirefoxPortable', 'FirefoxPortableDeveloper', 'FirefoxDeveloperEditionPortable', 'FirefoxPortableESR') {
-  $exe = Join-Path $root "$name\$name.exe"
-  if (Test-Path $exe) { $ff = @{ Dir = (Join-Path $root $name); Exe = $exe }; break }
+# Any "FirefoxPortable*" / "Firefox*Portable*" folder from portableapps.com. Each one carries both 32- and 64-bit
+# Firefox and picks the right one itself. Windows 7/8 can only run the "Legacy" (115 ESR) build, so on old
+# Windows a Legacy folder wins; on Windows 10/11 the newest non-Legacy one wins (ESR first: it can load the
+# TeachLink add-on unsigned).
+$oldWindows = [Environment]::OSVersion.Version.Major -lt 10
+$found = @(Get-ChildItem -Path $root | Where-Object { $_.PSIsContainer -and $_.Name -like 'Firefox*Portable*' -and (Test-Path (Join-Path $_.FullName ($_.Name + '.exe'))) })
+function Rank($n) {
+  $legacy = $n -like '*Legacy*'
+  if ($oldWindows) { if ($legacy) { return 0 } else { return 9 } }
+  if ($legacy) { return 8 }
+  if ($n -like '*ESR*') { return 0 }
+  if ($n -like '*Developer*') { return 1 }
+  return 2
+}
+$pick = $found | Sort-Object { Rank $_.Name } | Select-Object -First 1
+if ($pick -and -not ($oldWindows -and -not ($pick.Name -like '*Legacy*'))) {
+  $ff = @{ Dir = $pick.FullName; Exe = (Join-Path $pick.FullName ($pick.Name + '.exe')) }
+}
+if (-not $ff -and $oldWindows) {
+  Say "This PC runs an older Windows (7 or 8), which needs 'Firefox Portable Legacy' (115 ESR).`n`nDownload it from portableapps.com and install it into:`n$root`n`nThen run START_TEACHLINK again." 'TeachLink setup' 'Warning'
+  Start-Process 'https://portableapps.com/apps/internet/firefox-portable-legacy'
+  exit 0
 }
 if (-not $ff) {
-  Say "Firefox Portable isn't on this USB yet.`n`nDownload 'Firefox Portable' (or 'Firefox Developer Edition Portable') from portableapps.com and install it into:`n$root`n`nThen run START_TEACHLINK again." 'TeachLink setup' 'Warning'
-  Start-Process 'https://portableapps.com/apps/internet/firefox_portable'
+  Say "Firefox Portable isn't on this USB yet.`n`nDownload 'Firefox Portable ESR' from portableapps.com (it works on Windows 10 and 11, 32- and 64-bit) and install it into:`n$root`n`nThen run START_TEACHLINK again." 'TeachLink setup' 'Warning'
+  Start-Process 'https://portableapps.com/apps/internet/firefox-portable-esr'
   exit 0
 }
 $profile = Join-Path $ff.Dir 'Data\profile'

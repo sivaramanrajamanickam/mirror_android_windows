@@ -1,8 +1,12 @@
 TEACHLINK USB KIT
 =================
 
-1. Put Firefox Portable (portableapps.com) on this USB, in a folder named FirefoxPortable
-   (Firefox Developer Edition Portable also works and runs the add-on without signing).
+1. Install from portableapps.com onto this USB, next to START_TEACHLINK.bat:
+   - "Firefox Portable ESR" for Windows 10 and 11 (folder FirefoxPortableESR), and
+   - "Firefox Portable Legacy" for Windows 7 and 8 (folder FirefoxPortableLegacy115), only if you meet old PCs.
+   Each one contains both 32-bit and 64-bit Firefox and picks the right one. The launcher picks the
+   right Firefox for the PC's Windows. Each keeps its own profile (logins/history) on the USB.
+   Both ESR builds run the TeachLink add-on without Mozilla signing; normal Firefox Portable needs a signed add-on.
 2. Double-click START_TEACHLINK.bat.
 3. On the phone: TeachLink > Connect > Start session. Link the PC with the phone's hotspot,
    or plug the phone in by USB and turn on USB tethering.
