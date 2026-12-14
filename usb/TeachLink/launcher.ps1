@@ -230,4 +230,17 @@ if ($allOk) {
 }
 Remove-Item -Force $lock
 } catch { }  # never let a backup problem look like a launch failure
+
+# Everything is saved. Offer to eject the USB, so it can't be pulled out while Windows still writes to it.
+try {
+  Set-Location $env:TEMP; [Environment]::CurrentDirectory = $env:TEMP
+  $form = New-Object Windows.Forms.Form -Property @{ TopMost = $true }   # keeps the question in front
+  $ans = [Windows.Forms.MessageBox]::Show($form, "TeachLink has closed and saved your Firefox data.`n`nEject the USB now?", 'TeachLink', 'YesNo', 'Question')
+  $form.Dispose()
+  if ($ans -eq 'Yes') {
+    $tmp = Join-Path $env:TEMP 'teachlink-eject.ps1'
+    Copy-Item -Force (Join-Path $kit 'eject.ps1') $tmp
+    Start-Process powershell -WorkingDirectory $env:TEMP -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$tmp`"", '-Drive', ([IO.Path]::GetPathRoot($kit)), '-FromLauncher'
+  }
+} catch { }
 exit 0

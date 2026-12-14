@@ -31,3 +31,11 @@ TIPS
 While TeachLink's Firefox is open, the launcher closes any other web browser (Chrome, Edge, Brave, Opera, another Firefox, and so on) that is opened on the PC, within about 2 seconds. It starts **on** every time you run `START_TEACHLINK.bat`, and Private Browsing is turned off in TeachLink's Firefox. You can switch it off from the phone (Remote → Classroom → "Class lock: close other browsers"). "Class lock: only tabs I open" additionally closes new tabs that you didn't open from the phone.
 
 Limits: it works for the Windows account you are signed in with and needs no admin rights, so a student who opens Task Manager and ends the TeachLink PowerShell window can stop it. It doesn't block non-browser programs. If the PC blocks PowerShell, the lock is not available (the phone tells you).
+
+## Removing the USB safely
+
+When you close TeachLink's Firefox, TeachLink saves a backup of your Firefox data (a few seconds), then asks **"Eject the USB now?"**. Click **Yes** and wait for "safe to remove".
+
+If Windows says the USB is still in use, or something hangs, double-click **EJECT_TEACHLINK.bat** on the USB. It closes TeachLink's Firefox normally (it only force-stops it after 20 seconds), waits for the backup to finish, then ejects. A File Explorer window showing the USB also keeps it "in use": close it first.
+
+If you ever pull the USB out too early, TeachLink checks Firefox's data next time and restores the last good backup by itself.

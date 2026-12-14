@@ -1,7 +1,8 @@
 @echo off
 rem TeachLink USB launcher. Installs nothing and needs no administrator rights.
 title TeachLink
-cd /d "%~dp0"
+rem Work from TEMP, not the USB, so Windows can eject the USB when TeachLink is done.
+cd /d "%TEMP%"
 powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0TeachLink\launcher.ps1"
 if %errorlevel% equ 0 exit /b 0
 
