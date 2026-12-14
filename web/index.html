@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="teachlink-viewer" content="1">
+<title>TeachLink</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<!-- Pairing: enter the PIN shown on the phone -->
+<section id="pair" class="screen center hidden">
+  <div class="card pair-card">
+    <img src="icon.svg" alt="" class="logo">
+    <h1>Connect to your phone</h1>
+    <p class="muted">Type the 6-digit PIN shown in the TeachLink app.</p>
+    <form id="pinForm" autocomplete="off">
+      <input id="pinInput" inputmode="numeric" maxlength="7" placeholder="123 456" aria-label="PIN">
+      <button class="btn primary" type="submit">Connect</button>
+    </form>
+    <p id="pairError" class="error"></p>
+  </div>
+</section>
+
+<!-- Waiting for the phone to approve -->
+<section id="wait" class="screen center hidden">
+  <div class="card pair-card">
+    <div class="spinner"></div>
+    <h1 id="waitTitle">Connecting…</h1>
+    <p id="waitText" class="muted">Looking for your phone.</p>
+  </div>
+</section>
+
+<!-- Main -->
+<section id="main" class="screen hidden">
+  <header id="topbar">
+    <div class="brand"><img src="icon.svg" alt=""><span id="deviceName">Phone</span>
+      <span id="statusPill" class="pill">Connecting</span><span id="statsText" class="muted small"></span></div>
+    <nav>
+      <button class="tb" data-view="home" title="Home">🏠<span>Home</span></button>
+      <button class="tb" id="btnMirror" title="Show the phone screen">📱<span>Phone screen</span></button>
+      <button class="tb" id="btnApps" title="Open a phone app">🧩<span>Apps</span></button>
+      <button class="tb" id="btnFolder" title="Phone folder">📁<span>Folder</span></button>
+      <button class="tb" id="btnPen" title="Draw on screen (P)">✏️<span>Draw</span></button>
+      <button class="tb" id="btnPresent" title="Presentation mode (F)">🖥️<span>Present</span></button>
+      <button class="tb danger" id="btnDisconnect" title="Disconnect">⏻</button>
+    </nav>
+  </header>
+
+  <main id="stage">
+    <div id="viewHome" class="view">
+      <div class="home">
+        <h1>Ready for class 👋</h1>
+        <p class="muted big">Send anything from your phone and it appears here.</p>
+        <div class="tips">
+          <div class="tip"><b>Links &amp; YouTube</b><span>In any app tap <i>Share → Show on PC</i>, or use TeachLink's Remote tab.</span></div>
+          <div class="tip"><b>Files</b><span>Share a photo, PDF, Word or PowerPoint file to <i>Show on PC</i>. Drop files here to send them to the phone.</span></div>
+          <div class="tip"><b>Phone apps</b><span>Click <i>Phone screen</i> to see and control the phone with this mouse and keyboard.</span></div>
+        </div>
+        <p id="extNote" class="muted small"></p>
+      </div>
+    </div>
+
+    <div id="viewPlayer" class="view hidden"><div id="ytWrap"><div id="ytPlayer"></div></div></div>
+
+    <div id="viewFile" class="view hidden">
+      <div id="fileBox"></div>
+      <div id="fileBar" class="floatbar">
+        <button class="fb" data-media="prev">◀</button>
+        <span id="fileLabel"></span>
+        <button class="fb" data-media="next">▶</button>
+        <button class="fb" data-media="zoomout">−</button>
+        <button class="fb" data-media="zoomin">+</button>
+        <button class="fb" id="fileSave" title="Save to USB">💾</button>
+      </div>
+    </div>
+
+    <div id="viewMirror" class="view hidden">
+      <div id="mirrorBox">
+        <video id="mirrorVideo" autoplay playsinline></video>
+        <div id="mirrorOverlay" tabindex="0" aria-label="Phone screen. Click to tap, drag to swipe, scroll to scroll, type to type."></div>
+        <div id="mirrorWaiting" class="mirror-waiting"><div>Waiting for the phone to share its screen…<br><small>Tap “Start” on the phone.</small></div></div>
+      </div>
+      <div class="floatbar" id="mirrorBar">
+        <button class="fb" data-global="back" title="Back (right-click)">◁</button>
+        <button class="fb" data-global="home" title="Home (middle-click)">○</button>
+        <button class="fb" data-global="recents" title="Recent apps">▢</button>
+        <button class="fb" data-global="notifications" title="Notifications">🔔</button>
+        <span class="sep"></span>
+        <button class="fb" id="mKeyboard" title="Typing goes to the phone">⌨️</button>
+        <button class="fb" id="mSound" title="Phone sound">🔊</button>
+        <button class="fb" id="mRotate" title="Rotate view">⟳</button>
+        <button class="fb" id="mZoom" title="Fit / actual size">⤢</button>
+        <button class="fb" id="mShot" title="Screenshot to USB">📷</button>
+        <button class="fb" id="mViewOnly" title="View only (no control)">👁️</button>
+        <button class="fb danger" id="mStop" title="Stop phone screen">■</button>
+      </div>
+      <div id="controlHint" class="hint"></div>
+    </div>
+
+    <canvas id="penCanvas" class="hidden"></canvas>
+    <div id="penBar" class="floatbar pen hidden">
+      <button class="fb sw" data-color="#ef4444" style="--c:#ef4444"></button>
+      <button class="fb sw" data-color="#f59e0b" style="--c:#f59e0b"></button>
+      <button class="fb sw" data-color="#22c55e" style="--c:#22c55e"></button>
+      <button class="fb sw" data-color="#3b82f6" style="--c:#3b82f6"></button>
+      <button class="fb sw" data-color="#ffffff" style="--c:#ffffff"></button>
+      <button class="fb" id="penThick" title="Thickness">●</button>
+      <button class="fb" id="penClear" title="Clear">🧽</button>
+      <button class="fb" id="penDone">Done</button>
+    </div>
+    <div id="laser" class="hidden"></div>
+  </main>
+
+  <aside id="appsPanel" class="drawer hidden">
+    <div class="drawer-head"><h2>Phone apps</h2><button class="x" data-close>✕</button></div>
+    <p class="muted small">Only apps you allowed in TeachLink. Opening one shows the phone screen.</p>
+    <div id="appsGrid" class="apps"></div>
+  </aside>
+
+  <aside id="folderPanel" class="drawer hidden">
+    <div class="drawer-head"><h2>Phone folder</h2><button class="x" data-close>✕</button></div>
+    <label class="btn primary block">⬆ Send files to the phone<input type="file" id="uploadInput" multiple hidden></label>
+    <p class="muted small">Or drop files anywhere on this page.</p>
+    <div id="upProgress" class="muted small"></div>
+    <ul id="folderList" class="files"></ul>
+  </aside>
+</section>
+
+<div id="blank" class="hidden"><div>TeachLink</div></div>
+<div id="dropHint" class="hidden">Drop to send to the phone</div>
+<div id="toasts"></div>
+
+<script type="module" src="viewer.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+worker/node_modules/
+worker/.wrangler/
+dist/
+web-assets/

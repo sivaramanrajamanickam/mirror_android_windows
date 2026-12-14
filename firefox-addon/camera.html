@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TeachLink class camera</title>
+<link rel="icon" href="icon.svg">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0f0e1a; color: #eef0ff; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px; display: grid; grid-template-columns: 1.4fr 1fr; gap: 20px; }
+  h1 { margin: 0 0 4px; font-size: 26px; } .muted { color: #a5a8c8; }
+  .card { background: #1b1930; border-radius: 20px; padding: 18px; }
+  video { width: 100%; border-radius: 14px; background: #000; aspect-ratio: 16/9; object-fit: cover; }
+  .state { display: flex; align-items: center; gap: 10px; font-weight: 700; margin: 10px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: #4b5563; }
+  .dot.on { background: #ef4444; box-shadow: 0 0 12px 3px #ef4444aa; animation: k 1s steps(1) infinite; }
+  @keyframes k { 50% { opacity: .2; } }
+  button { border: 0; border-radius: 12px; padding: 12px 16px; font: inherit; font-weight: 600; cursor: pointer; background: #24213f; color: #fff; width: 100%; margin: 4px 0; }
+  button.rec { background: #e11d48; } button.primary { background: #6366f1; }
+  select { width: 100%; padding: 10px; border-radius: 10px; background: #24213f; color: #fff; border: 0; font: inherit; margin: 4px 0 8px; }
+  label.row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+  .first { background: #3730a3; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  ul { padding: 0; list-style: none; max-height: 260px; overflow: auto; margin: 6px 0; } li { font-size: 13px; padding: 4px 0; color: #c7c9e6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>Class camera</h1>
+    <p class="muted">Uses this PC’s webcam. While it’s on, every screen shows a blinking <b style="color:#f87171">● REC</b> badge. Files are saved on the USB in <b>Downloads/TeachLink/Recordings</b>.</p>
+    <div id="first" class="first">First time on this PC: when Firefox asks, choose <b>Allow</b> and tick <b>Remember this decision</b>.</div>
+    <video id="preview" autoplay muted playsinline></video>
+    <div class="state"><span id="dot" class="dot"></span><span id="stateText">Camera off</span></div>
+    <p id="err" style="color:#fda4af"></p>
+  </div>
+  <div class="card">
+    <button id="bVideo" class="rec">● Record video</button>
+    <label class="row"><input type="checkbox" id="withSound" checked> Record sound too</label>
+    <button id="bSnap">📷 Take a photo now</button>
+    <hr style="border-color:#2a2845">
+    <b>Timed photos</b>
+    <select id="interval">
+      <option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option>
+      <option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option>
+      <option value="300">Every 5 minutes</option><option value="600">Every 10 minutes</option>
+    </select>
+    <button id="bPhotos" class="primary">Start timed photos</button>
+    <hr style="border-color:#2a2845">
+    <b>Saved on the USB</b> <span id="count" class="muted"></span>
+    <ul id="list"></ul>
+    <button id="bRefresh">Refresh list</button>
+  </div>
+</div>
+<script src="camera.js"></script>
+</body>
+</html>

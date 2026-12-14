@@ -1,0 +1,114 @@
+name: Build TeachLink
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android app (APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
+      - name: Build APK
+        env:
+          TEACHLINK_CLOUD_URL: ${{ vars.TEACHLINK_CLOUD_URL }}
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: teachlink-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  usb-kit:
+    name: USB kit + Firefox add-on + GeckoBrowser userscript
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Check JavaScript
+        run: |
+          for f in web/viewer.js firefox-addon/*.js usb/TeachLink/start.js geckobrowser/teachlink.user.js; do node --check "$f"; done
+          cd worker && npm ci && npm test
+      - name: Package the Firefox add-on
+        run: |
+          mkdir -p dist
+          # A fresh version number each build so Mozilla will sign it.
+          jq --arg v "1.0.${{ github.run_number }}" '.version = $v' firefox-addon/manifest.json > m.json && mv m.json firefox-addon/manifest.json
+          (cd firefox-addon && zip -qr ../dist/teachlink.xpi .)
+      - name: Sign the add-on with Mozilla (only if AMO keys are set)
+        if: env.AMO_JWT_ISSUER != ''
+        continue-on-error: true
+        run: |
+          npx --yes web-ext@8 sign --source-dir firefox-addon --artifacts-dir dist/signed --channel unlisted \
+            --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" --timeout 900000
+          cp dist/signed/*.xpi dist/teachlink-signed.xpi
+      - name: Assemble TeachLinkUSB.zip
+        env:
+          CLOUD: ${{ vars.TEACHLINK_CLOUD_URL }}
+        run: |
+          mkdir -p kit/TeachLinkUSB
+          cp -r usb/. kit/TeachLinkUSB/
+          cp dist/teachlink.xpi kit/TeachLinkUSB/TeachLink/firefox/
+          [ -f dist/teachlink-signed.xpi ] && cp dist/teachlink-signed.xpi kit/TeachLinkUSB/TeachLink/firefox/ || true
+          if [ -n "$CLOUD" ]; then sed -i "s#cloudUrl: \"\"#cloudUrl: \"$CLOUD\"#" kit/TeachLinkUSB/TeachLink/config.js; fi
+          cp docs/USB_KIT.md kit/TeachLinkUSB/README.txt
+          (cd kit && zip -qr ../dist/TeachLinkUSB.zip TeachLinkUSB)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TeachLinkUSB
+          path: dist/TeachLinkUSB.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geckobrowser-userscript
+          path: geckobrowser/teachlink.user.js
+
+  worker:
+    name: Deploy internet-mode server (Cloudflare)
+    needs: usb-kit
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TURN_KEY_ID: ${{ secrets.TURN_KEY_ID }}
+      TURN_KEY_API_TOKEN: ${{ secrets.TURN_KEY_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip when Cloudflare isn't set up yet
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: echo "No CLOUDFLARE_API_TOKEN secret yet; internet mode not deployed. See docs/SETUP.md." 
+      - uses: actions/setup-node@v4
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        with: { node-version: "22" }
+      - name: Deploy
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        working-directory: worker
+        run: |
+          npm ci
+          npx wrangler deploy
+          if [ -n "$TURN_KEY_ID" ]; then
+            echo "$TURN_KEY_ID" | npx wrangler secret put TURN_KEY_ID
+            echo "$TURN_KEY_API_TOKEN" | npx wrangler secret put TURN_KEY_API_TOKEN
+          fi

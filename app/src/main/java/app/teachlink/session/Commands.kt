@@ -1,0 +1,71 @@
+package app.teachlink.session
+
+import android.net.Uri
+import org.json.JSONObject
+
+/**
+ * Commands the phone sends to the PC (command mode). The PC's viewer page and Firefox add-on
+ * carry them out with the PC's own browser, so the projector shows full-quality pages and video.
+ */
+object Commands {
+    fun cmd(c: String, vararg kv: Pair<String, Any?>) = JSONObject().put("c", c).apply { kv.forEach { (k, v) -> put(k, v) } }
+
+    /** Opens a link on the PC. YouTube links play in the large classroom player instead. */
+    fun openSmart(text: String): JSONObject {
+        val url = extractUrl(text) ?: return cmd("open", "url" to "https://www.google.com/search?q=" + Uri.encode(text.trim()))
+        youtube(url)?.let { (id, start) -> return cmd("yt", "op" to "load", "id" to id, "start" to start) }
+        return cmd("open", "url" to url)
+    }
+
+    fun tab(op: String) = cmd("tab", "op" to op)
+    fun scroll(dy: Int) = cmd("scroll", "dy" to dy)
+    fun zoom(op: String) = cmd("zoom", "op" to op)
+    fun type(text: String) = cmd("type", "text" to text)
+    fun key(k: String) = cmd("key", "key" to k)
+    fun yt(op: String, value: Double? = null) = cmd("yt", "op" to op, "v" to value)
+    fun media(op: String) = cmd("media", "op" to op)
+    fun blank(on: Boolean) = cmd("blank", "on" to on)
+    fun laser(x: Double, y: Double, on: Boolean) = cmd("laser", "x" to x, "y" to y, "on" to on)
+    fun view(v: String) = cmd("view", "v" to v)
+    /** Class camera on the PC: op = video-start, video-stop, photos-start, photos-stop, snap, list, delete, delete-all. */
+    fun camera(op: String, intervalSec: Int? = null, file: String? = null) =
+        cmd("camera", "op" to op, "interval" to intervalSec, "file" to file)
+
+    fun extractUrl(text: String): String? {
+        val m = Regex("""https?://[^\s<>"']+""").find(text)
+        if (m != null) return m.value.trimEnd('.', ',', ')', ']')
+        val t = text.trim()
+        return if (Regex("""^[\w-]+(\.[\w-]+)+(/\S*)?$""").matches(t)) "https://$t" else null
+    }
+
+    /** Returns (videoId, startSeconds) for YouTube links: watch?v=, youtu.be/, shorts/, live/, embed/. */
+    fun youtube(url: String): Pair<String, Int>? {
+        val u = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val host = (u.host ?: return null).removePrefix("www.").removePrefix("m.").removePrefix("music.")
+        val q = (u.rawQuery ?: "").split('&').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+        val path = u.path ?: ""
+        val id = when {
+            host == "youtu.be" -> path.trim('/').substringBefore('/')
+            host == "youtube.com" || host == "youtube-nocookie.com" -> when {
+                path == "/watch" -> q["v"]
+                path.startsWith("/shorts/") || path.startsWith("/live/") || path.startsWith("/embed/") -> path.split('/').getOrNull(2)
+                else -> null
+            }
+            else -> null
+        } ?: return null
+        if (!Regex("^[\\w-]{11}$").matches(id)) return null
+        return id to parseTime(q["t"] ?: q["start"])
+    }
+
+    /** "90", "90s", "1m30s", "1h2m3s" -> seconds. */
+    fun parseTime(t: String?): Int {
+        if (t.isNullOrBlank()) return 0
+        t.toIntOrNull()?.let { return it }
+        var total = 0
+        Regex("""(\d+)([hms])""").findAll(t).forEach { m ->
+            val n = m.groupValues[1].toInt()
+            total += when (m.groupValues[2]) { "h" -> n * 3600; "m" -> n * 60; else -> n }
+        }
+        return total
+    }
+}

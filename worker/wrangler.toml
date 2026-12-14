@@ -1,0 +1,24 @@
+# TeachLink internet-mode server (Cloudflare Workers free plan).
+# It only passes small setup messages between your phone and PCs; video and files go
+# peer-to-peer or through Cloudflare's TURN relay, never through this worker.
+name = "teachlink"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# The PC viewer page, served at https://teachlink.<you>.workers.dev/
+[assets]
+directory = "../web"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+# Free plan needs SQLite-backed Durable Objects.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby"]
+
+# Secrets (set with `wrangler secret put`, or by the GitHub workflow):
+#   TURN_KEY_ID        Cloudflare Realtime TURN key id
+#   TURN_KEY_API_TOKEN that TURN key's API token
