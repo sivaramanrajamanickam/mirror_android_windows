@@ -26,5 +26,7 @@ jobs:
       - name: Deployed web files match this commit
         run: |
           for f in draw.js vmouse.js viewer.js; do
+            curl -s -D - -o "/tmp/$f" "$URL/$f" | grep -iE '^(HTTP|content-type|etag|last-modified|cache)' || true
+            echo "$f: served $(wc -c < /tmp/$f) bytes, repo $(wc -c < web/$f) bytes, setFrame in served: $(grep -c setFrame /tmp/$f)"
             if curl -sf "$URL/$f" | cmp -s - "web/$f"; then echo "OK - $f is current"; else echo "::warning::$f on Cloudflare differs from this commit (old deploy?)"; fi
           done
