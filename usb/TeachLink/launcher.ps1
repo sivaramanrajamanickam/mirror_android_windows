@@ -40,12 +40,12 @@ if ($pick -and -not ($oldWindows -and -not ($pick.Name -like '*Legacy*'))) {
 }
 if (-not $ff -and $oldWindows) {
   Say "This PC runs an older Windows (7 or 8), which needs 'Firefox Portable Legacy' (115 ESR).`n`nDownload it from portableapps.com and install it into:`n$root`n`nThen run START_TEACHLINK again." 'TeachLink setup' 'Warning'
-  Start-Process 'https://portableapps.com/apps/internet/firefox-portable-legacy'
+  Start-Process 'https://portableapps.com/apps/internet/firefox_portable'
   exit 0
 }
 if (-not $ff) {
   Say "Firefox Portable isn't on this USB yet.`n`nDownload 'Firefox Portable ESR' from portableapps.com (it works on Windows 10 and 11, 32- and 64-bit) and install it into:`n$root`n`nThen run START_TEACHLINK again." 'TeachLink setup' 'Warning'
-  Start-Process 'https://portableapps.com/apps/internet/firefox-portable-esr'
+  Start-Process 'https://portableapps.com/apps/internet/firefox_portable'
   exit 0
 }
 $profile = Join-Path $ff.Dir 'Data\profile'
