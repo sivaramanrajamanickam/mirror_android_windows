@@ -3,20 +3,32 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
 const SEGMENT_MS = 2 * 60 * 1000; // short files: pulling the USB loses at most the current 2 minutes
-let stream = null, recorder = null, segTimer = 0, photoTimer = 0;
+let stream = null, recorder = null, segTimer = 0, photoTimer = 0, busy = Promise.resolve();
 const st = { video: false, photos: false, interval: 60 };
 let returnTo = null;
 
 const pad = (n) => String(n).padStart(2, '0');
 function stamp() { const d = new Date(); return { day: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}` }; }
 
+// Firefox only shows its "Allow camera?" question on the tab in front. If this page is in the
+// background when the phone asks for a photo, come to the front first, then go back.
+async function toFront() {
+  if (!document.hidden) return;
+  await browser.runtime.sendMessage({ t: 'camera-front' });
+  for (let i = 0; i < 20 && document.hidden; i++) await new Promise((r) => setTimeout(r, 100));
+}
+
 async function ensureStream(sound) {
-  if (stream && (!sound || stream.getAudioTracks().length)) return stream;
+  clearTimeout(idleTimer);
+  if (stream && stream.active && (!sound || stream.getAudioTracks().length)) { returnTo = null; return stream; }
   stopStream();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: !!sound });
+    await toFront();
+    const ask = navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: !!sound });
+    const slow = new Promise((_, no) => setTimeout(() => no(Object.assign(new Error('Firefox is asking for the camera on the PC: click Allow (tick "Remember").'), { name: 'Waiting' })), 25000));
+    stream = await Promise.race([ask, slow]);
   } catch (e) {
-    const msg = e.name === 'NotAllowedError' ? 'Camera blocked. Click the camera icon in the address bar and allow it.' : e.name === 'NotFoundError' ? 'This PC has no webcam.' : e.message;
+    const msg = e.name === 'NotAllowedError' ? 'Camera blocked. Click the camera icon in the address bar and allow it (tick "Remember").' : e.name === 'NotFoundError' ? 'This PC has no webcam.' : e.name === 'NotReadableError' ? 'Another program is using the webcam. Close it and try again.' : e.message;
     $('#err').textContent = msg; report({ error: msg }); throw e;
   }
   $('#err').textContent = ''; $('#first').style.display = 'none';
@@ -24,7 +36,11 @@ async function ensureStream(sound) {
   if (returnTo != null) { browser.runtime.sendMessage({ t: 'camera-ready-return', returnTo }); returnTo = null; }
   return stream;
 }
-function stopStream() { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; $('#preview').srcObject = null; }
+function stopStream() { clearTimeout(idleTimer); if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; $('#preview').srcObject = null; }
+// After a single photo, keep the camera ready for 3 minutes so the next "Photo now" is instant and
+// needs no new permission question; then switch it off (the webcam light goes out).
+let idleTimer = 0;
+function idleStop() { clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!st.video && !st.photos) stopStream(); }, 3 * 60 * 1000); }
 
 async function save(blob, name) {
   const { day } = stamp();
@@ -63,7 +79,7 @@ async function snap() {
   c.getContext('2d').drawImage(v, 0, 0);
   const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
   await save(blob, `photo-${stamp().time}.jpg`); listFiles();
-  if (!st.video && !st.photos) stopStream();
+  if (!st.video && !st.photos) idleStop();
 }
 async function startPhotos(sec) {
   st.interval = sec; st.photos = true; clearInterval(photoTimer);
@@ -106,7 +122,7 @@ browser.runtime.onMessage.addListener((m) => {
     'photos-start': () => { if (c.interval) $('#interval').value = String(c.interval); return startPhotos(+(c.interval || $('#interval').value)); },
     'photos-stop': () => stopPhotos(),
   }[c.op];
-  if (run) Promise.resolve(run()).catch(() => {});
+  if (run) busy = busy.then(run).catch(() => {});
 });
 
 addEventListener('beforeunload', () => { st.video = st.photos = false; browser.storage.local.set({ rec: { video: false, photos: false } }); if (recorder && recorder.state === 'recording') recorder.stop(); });

@@ -21,6 +21,7 @@ browser.runtime.onMessage.addListener((m, sender) => {
   if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) { browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }); return; }
   if (m.t === 'nav' && sender.tab && ['back', 'forward', 'reload'].includes(m.op)) { tabOp(m.op); return; }
   if (m.t === 'camera-state') { pcEvent({ kind: 'camera', ...m.state }); return; }
+  if (m.t === 'camera-front' && sender.tab) { return browser.tabs.update(sender.tab.id, { active: true }).then(() => true); }
   if (m.t === 'camera-ready-return') { if (m.returnTo != null) browser.tabs.update(m.returnTo, { active: true }).catch(() => {}); return; }
 });
 
@@ -144,8 +145,9 @@ async function importData(c) {
 async function camera(c) {
   if (['list', 'delete', 'delete-all'].includes(c.op)) { await files(c); return; }
   const prev = await activeTab();
+  // (Re)open the camera page in front if it isn't there, so Firefox can ask for the camera (tick "Remember").
+  if (cameraTab != null && !(await browser.tabs.get(cameraTab).catch(() => null))) cameraTab = null;
   if (cameraTab == null) {
-    // Opened in front the first time so Firefox can ask for the camera (tick "Remember").
     cameraTab = (await browser.tabs.create({ url: browser.runtime.getURL('camera.html#tab'), pinned: true, active: true })).id;
     await new Promise((r) => setTimeout(r, 800));
   }
