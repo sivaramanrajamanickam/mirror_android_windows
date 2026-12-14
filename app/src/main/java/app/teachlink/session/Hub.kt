@@ -166,7 +166,10 @@ object Hub {
         if (vid.length < 16) { link.send(JSONObject().put("t", "denied").put("why", "Invalid viewer")); link.close(); return null }
         val name = m.optString("name", "PC").take(40).ifBlank { "PC" }
         val key = m.optString("key")
-        val v = viewers[vid]?.also { old -> if (old.link !== link) { old.peer?.close(); old.peer = null; old.link.close() }; it.link = link; it.name = name }
+        val v = viewers[vid]?.also { old ->
+            if (old.link !== link) { old.peer?.close(); old.peer = null; old.link.close() }
+            old.link = link; old.name = name
+        }
             ?: Viewer(vid, name, link).also { viewers[vid] = it }
         val st = _state.value
         val pinFresh = System.currentTimeMillis() - pinIssuedAt < 30 * 60_000
