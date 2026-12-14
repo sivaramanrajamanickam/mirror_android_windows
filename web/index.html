@@ -99,14 +99,22 @@
       <div id="controlHint" class="hint"></div>
     </div>
 
-    <canvas id="penCanvas" class="hidden"></canvas>
     <div id="penBar" class="floatbar pen hidden">
+      <button class="fb tool on" data-tool="pen" title="Pen">✏️</button>
+      <button class="fb tool" data-tool="marker" title="Marker (highlighter)">🖍️</button>
+      <button class="fb tool" data-tool="box" title="Box">▭</button>
+      <button class="fb tool" data-tool="circle" title="Circle">◯</button>
+      <button class="fb tool" data-tool="arrow" title="Arrow">➜</button>
+      <button class="fb tool" data-tool="line" title="Line">╱</button>
+      <button class="fb tool" data-tool="eraser" title="Eraser">⌫</button>
       <button class="fb sw" data-color="#ef4444" style="--c:#ef4444"></button>
       <button class="fb sw" data-color="#f59e0b" style="--c:#f59e0b"></button>
       <button class="fb sw" data-color="#22c55e" style="--c:#22c55e"></button>
       <button class="fb sw" data-color="#3b82f6" style="--c:#3b82f6"></button>
       <button class="fb sw" data-color="#ffffff" style="--c:#ffffff"></button>
       <button class="fb" id="penThick" title="Thickness">●</button>
+      <button class="fb" id="penBoard" title="Background: screen or blank board">🖼️</button>
+      <button class="fb" id="penUndo" title="Undo">↶</button>
       <button class="fb" id="penClear" title="Clear">🧽</button>
       <button class="fb" id="penDone">Done</button>
     </div>
@@ -133,6 +141,7 @@
 <div id="toasts"></div>
 
 <script src="vmouse.js"></script>
+<script src="draw.js"></script>
 <script type="module" src="viewer.js"></script>
 </body>
 </html>

@@ -57,8 +57,12 @@
     nav: (op) => browser.runtime.sendMessage({ t: 'nav', op }),
   });
 
+  // Phone draw pad: pen, marker, shapes and eraser over this page.
+  const drawLayer = window.TLDraw({});
+
   function act(c) {
     switch (c.c) {
+      case 'draw': drawLayer.handle(c); break;
       case 'mouse': vmouse.handle(c); break;
       case 'scroll': scroller().scrollBy({ top: (c.dy || 1) * innerHeight * 0.8, behavior: 'smooth' }); break;
       case 'type': if (!typeText(c.text || '')) badgeNote('Click a text box on the PC first'); break;

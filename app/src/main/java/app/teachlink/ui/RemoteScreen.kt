@@ -143,6 +143,8 @@ fun RemoteScreen(modifier: Modifier) {
             LaserPad()
         }
 
+        DrawSection()
+
         CameraSection()
 
         Section("Classroom") {

@@ -49,7 +49,7 @@ async function handle(msg) {
         await browser.tabs.setZoom(t.id, c.op === 'reset' ? 1 : c.op === 'set' ? Math.min(3, Math.max(0.3, c.v)) : Math.min(3, Math.max(0.3, z + (c.op === 'out' ? -0.1 : 0.1))));
         break;
       }
-      case 'scroll': case 'type': case 'key': case 'click': case 'find': case 'media': case 'laser': case 'mouse': {
+      case 'scroll': case 'type': case 'key': case 'click': case 'find': case 'media': case 'laser': case 'mouse': case 'draw': {
         const t = await activeTab(); if (!t) break;
         if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
         await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));

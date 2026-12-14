@@ -234,6 +234,7 @@ function runCmd(c) {
     case 'blank': $('#blank').classList.toggle('hidden', !c.on); break;
     case 'laser': laser(c.x, c.y, c.on); if (ext && document.hidden) toExt({ t: 'cmd', cmd: c }); break;
     case 'mouse': if (ext && document.hidden) toExt({ t: 'cmd', cmd: c }); else localMouse.handle(c); break;
+    case 'draw': if (ext && document.hidden) toExt({ t: 'cmd', cmd: c }); else draw.handle(c); break;
     case 'view': setView(c.v === 'media' ? (yt ? 'player' : 'file') : c.v); break;
     case 'camera':
       if (ext) toExt({ t: 'cmd', cmd: c });
@@ -254,6 +255,7 @@ const localMouse = window.TLMouse({ openTab: (url) => openUrl(url), nav: () => s
 function runLocal(c) {
   switch (c.c) {
     case 'mouse': localMouse.handle(c); break;
+    case 'draw': draw.handle(c); break;
     case 'scroll':
       if (view === 'file' && pdfDoc) { c.dy > 0 ? pdfGo(1) : pdfGo(-1); }
       else if (view === 'file') $('#fileBox').scrollBy({ top: c.dy * innerHeight * 0.7, behavior: 'smooth' });
@@ -646,19 +648,32 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; $('#dropHint').classList.add('hidden'); if (e.dataTransfer.files.length) upload([...e.dataTransfer.files]); });
 
 // ------------------------------------------------------------------ drawing on screen
-const pen = { on: false, color: '#ef4444', width: 5, drawing: false };
-const pc2 = $('#penCanvas'); const g2 = pc2.getContext('2d');
-function sizeCanvas() { const r = $('#stage').getBoundingClientRect(); const img = pc2.width ? g2.getImageData(0, 0, pc2.width, pc2.height) : null; pc2.width = r.width; pc2.height = r.height; if (img) g2.putImageData(img, 0, 0); }
-function setPen(on) { pen.on = on; pc2.classList.toggle('hidden', !on); $('#penBar').classList.toggle('hidden', !on); $('#btnPen').classList.toggle('on', on); if (on) sizeCanvas(); else g2.clearRect(0, 0, pc2.width, pc2.height); }
+// Drawing: PC mouse (Draw button) and the phone's draw pad share one layer with pen, marker,
+// box, circle, arrow, line and eraser.
+const draw = window.TLDraw({ parent: $('#stage'), z: 12 });
+const pen = { on: false };
+function setPen(on) {
+  pen.on = on; draw.setMouse(on);
+  $('#penBar').classList.toggle('hidden', !on); $('#btnPen').classList.toggle('on', on);
+  if (!on) { draw.clear(); draw.setBoard(''); draw.show(false); }
+}
 $('#btnPen').onclick = () => setPen(!pen.on);
 $('#penDone').onclick = () => setPen(false);
-$('#penClear').onclick = () => g2.clearRect(0, 0, pc2.width, pc2.height);
-$('#penThick').onclick = () => { pen.width = pen.width === 5 ? 12 : pen.width === 12 ? 2 : 5; toast(`Pen ${pen.width}px`, '', 1000); };
-$$('#penBar [data-color]').forEach((b) => b.onclick = () => (pen.color = b.dataset.color));
-pc2.addEventListener('pointerdown', (e) => { pen.drawing = true; g2.beginPath(); g2.moveTo(e.offsetX, e.offsetY); pc2.setPointerCapture(e.pointerId); });
-pc2.addEventListener('pointermove', (e) => { if (!pen.drawing) return; g2.lineTo(e.offsetX, e.offsetY); g2.strokeStyle = pen.color; g2.lineWidth = pen.width; g2.lineCap = g2.lineJoin = 'round'; g2.stroke(); });
-pc2.addEventListener('pointerup', () => (pen.drawing = false));
-addEventListener('resize', () => { if (pen.on) sizeCanvas(); if (pdfDoc) renderPdf(); });
+$('#penClear').onclick = () => draw.clear();
+$('#penUndo').onclick = () => draw.undo();
+const BOARDS = [['', 'Drawing over the screen'], ['#ffffff', 'White board'], ['#fdf6e3', 'Cream board'], ['#e8f5e9', 'Mint board'],
+  ['#e3f2fd', 'Sky board'], ['#fce4ec', 'Rose board'], ['#f1f5f9', 'Grey board']];
+$('#penBoard').onclick = () => {
+  const i = (BOARDS.findIndex(([c]) => c === draw.board()) + 1) % BOARDS.length;
+  draw.setBoard(BOARDS[i][0]); toast(BOARDS[i][1], '', 1200);
+};
+$('#penThick').onclick = () => { const st = draw.style; st.width = st.width === 5 ? 12 : st.width === 12 ? 2 : 5; toast(`Thickness ${st.width}`, '', 1000); };
+$$('#penBar [data-color]').forEach((el) => el.onclick = () => (draw.style.color = el.dataset.color));
+$$('#penBar [data-tool]').forEach((el) => el.onclick = () => {
+  draw.style.tool = el.dataset.tool;
+  $$('#penBar [data-tool]').forEach((x) => x.classList.toggle('on', x === el));
+});
+addEventListener('resize', () => { if (pdfDoc) renderPdf(); });
 
 // ------------------------------------------------------------------ presentation mode
 function togglePresent() {

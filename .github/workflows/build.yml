@@ -59,7 +59,8 @@ jobs:
         with: { node-version: "22" }
       - name: Check JavaScript
         run: |
-          for f in web/viewer.js web/vmouse.js firefox-addon/*.js usb/TeachLink/start.js geckobrowser/teachlink.user.js; do node --check "$f"; done
+          for f in web/viewer.js web/vmouse.js web/draw.js firefox-addon/*.js usb/TeachLink/start.js geckobrowser/teachlink.user.js; do node --check "$f"; done
+          cmp web/draw.js firefox-addon/draw.js || { echo "::error::web/draw.js and firefox-addon/draw.js must be identical"; exit 1; }
           cmp web/vmouse.js firefox-addon/vmouse.js || { echo "::error::web/vmouse.js and firefox-addon/vmouse.js must be identical"; exit 1; }
           cd worker && npm ci && npm test
       - name: Package the Firefox add-on

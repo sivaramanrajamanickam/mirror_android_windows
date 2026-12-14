@@ -33,6 +33,7 @@
       ],
       "js": [
         "vmouse.js",
+        "draw.js",
         "content.js"
       ],
       "run_at": "document_idle"

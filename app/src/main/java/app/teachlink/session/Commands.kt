@@ -32,6 +32,14 @@ object Commands {
     fun mouseClick(button: String) = cmd("mouse", "op" to "click", "b" to button)
     fun mouseScroll(dy: Float) = cmd("mouse", "op" to "scroll", "dy" to Math.round(dy).toInt())
     fun mouse(op: String) = cmd("mouse", "op" to op)
+    /** Drawing layer on the PC: start (x, y fractions + tool/colour/width), move (batched points), end, undo, clear, hide, board. */
+    fun drawStart(x: Float, y: Float, tool: String, color: String, width: Int) =
+        cmd("draw", "op" to "start", "x" to r4(x), "y" to r4(y), "tool" to tool, "color" to color, "width" to width)
+    fun drawMove(pts: List<Pair<Float, Float>>) =
+        cmd("draw", "op" to "move", "pts" to org.json.JSONArray(pts.map { org.json.JSONArray().put(r4(it.first)).put(r4(it.second)) }))
+    fun draw(op: String) = cmd("draw", "op" to op)
+    fun drawBoard(color: String) = cmd("draw", "op" to "board", "color" to color)
+    private fun r4(v: Float) = Math.round(v * 10000) / 10000.0
     /** Class camera on the PC: op = video-start, video-stop, photos-start, photos-stop, snap, list, delete, delete-all. */
     fun camera(op: String, intervalSec: Int? = null, file: String? = null) =
         cmd("camera", "op" to op, "interval" to intervalSec, "file" to file)
