@@ -26,7 +26,7 @@ jobs:
           ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
       - name: Build APK
         env:
-          TEACHLINK_CLOUD_URL: ${{ vars.TEACHLINK_CLOUD_URL }}
+          TEACHLINK_CLOUD_URL: ${{ vars.TEACHLINK_CLOUD_URL || 'https://teachlink.sivaramanrajamanickam10.workers.dev' }}
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -65,7 +65,7 @@ jobs:
           cp dist/signed/*.xpi dist/teachlink-signed.xpi
       - name: Assemble TeachLinkUSB.zip
         env:
-          CLOUD: ${{ vars.TEACHLINK_CLOUD_URL }}
+          CLOUD: ${{ vars.TEACHLINK_CLOUD_URL || 'https://teachlink.sivaramanrajamanickam10.workers.dev' }}
         run: |
           mkdir -p kit/TeachLinkUSB
           cp -r usb/. kit/TeachLinkUSB/

@@ -1,0 +1,17 @@
+# Same TeachLink server as worker/wrangler.toml, but usable from the repository root.
+# Cloudflare's "Import a repository" (Workers Builds) runs `npx wrangler deploy` here by default.
+name = "teachlink"
+main = "worker/src/index.js"
+compatibility_date = "2025-06-01"
+
+[assets]
+directory = "web"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby"]
