@@ -18,6 +18,8 @@ async function activeTab() {
 browser.runtime.onMessage.addListener((m, sender) => {
   if (m.t === 'viewer-hello') { viewerTab = sender.tab.id; return Promise.resolve({ version: VERSION }); }
   if (m.t === 'from-viewer') { if (sender.tab) viewerTab = sender.tab.id; handle(m.msg); return; }
+  if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) { browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }); return; }
+  if (m.t === 'nav' && sender.tab && ['back', 'forward', 'reload'].includes(m.op)) { tabOp(m.op); return; }
   if (m.t === 'camera-state') { pcEvent({ kind: 'camera', ...m.state }); return; }
   if (m.t === 'camera-ready-return') { if (m.returnTo != null) browser.tabs.update(m.returnTo, { active: true }).catch(() => {}); return; }
 });
@@ -46,7 +48,7 @@ async function handle(msg) {
         await browser.tabs.setZoom(t.id, c.op === 'reset' ? 1 : c.op === 'set' ? Math.min(3, Math.max(0.3, c.v)) : Math.min(3, Math.max(0.3, z + (c.op === 'out' ? -0.1 : 0.1))));
         break;
       }
-      case 'scroll': case 'type': case 'key': case 'click': case 'find': case 'media': case 'laser': {
+      case 'scroll': case 'type': case 'key': case 'click': case 'find': case 'media': case 'laser': case 'mouse': {
         const t = await activeTab(); if (!t) break;
         if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
         await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));

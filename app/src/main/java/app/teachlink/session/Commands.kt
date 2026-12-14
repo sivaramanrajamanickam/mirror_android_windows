@@ -27,6 +27,11 @@ object Commands {
     fun blank(on: Boolean) = cmd("blank", "on" to on)
     fun laser(x: Double, y: Double, on: Boolean) = cmd("laser", "x" to x, "y" to y, "on" to on)
     fun view(v: String) = cmd("view", "v" to v)
+    /** Touchpad pointer on the PC page. op = move (dx, dy), click (b = left/right/double), scroll (dy), center, hide. */
+    fun mouseMove(dx: Float, dy: Float) = cmd("mouse", "op" to "move", "dx" to Math.round(dx * 10) / 10.0, "dy" to Math.round(dy * 10) / 10.0)
+    fun mouseClick(button: String) = cmd("mouse", "op" to "click", "b" to button)
+    fun mouseScroll(dy: Float) = cmd("mouse", "op" to "scroll", "dy" to Math.round(dy).toInt())
+    fun mouse(op: String) = cmd("mouse", "op" to op)
     /** Class camera on the PC: op = video-start, video-stop, photos-start, photos-stop, snap, list, delete, delete-all. */
     fun camera(op: String, intervalSec: Int? = null, file: String? = null) =
         cmd("camera", "op" to op, "interval" to intervalSec, "file" to file)

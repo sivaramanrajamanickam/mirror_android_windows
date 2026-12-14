@@ -51,8 +51,15 @@
     return true;
   }
 
+  // Phone touchpad: a pointer on this page that clicks, double-clicks, right-clicks and scrolls.
+  const vmouse = window.TLMouse({
+    openTab: (url) => browser.runtime.sendMessage({ t: 'open-tab', url }),
+    nav: (op) => browser.runtime.sendMessage({ t: 'nav', op }),
+  });
+
   function act(c) {
     switch (c.c) {
+      case 'mouse': vmouse.handle(c); break;
       case 'scroll': scroller().scrollBy({ top: (c.dy || 1) * innerHeight * 0.8, behavior: 'smooth' }); break;
       case 'type': if (!typeText(c.text || '')) badgeNote('Click a text box on the PC first'); break;
       case 'key': {

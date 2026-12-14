@@ -233,6 +233,7 @@ function runCmd(c) {
     case 'yt': ytCmd(c); break;
     case 'blank': $('#blank').classList.toggle('hidden', !c.on); break;
     case 'laser': laser(c.x, c.y, c.on); if (ext && document.hidden) toExt({ t: 'cmd', cmd: c }); break;
+    case 'mouse': if (ext && document.hidden) toExt({ t: 'cmd', cmd: c }); else localMouse.handle(c); break;
     case 'view': setView(c.v === 'media' ? (yt ? 'player' : 'file') : c.v); break;
     case 'camera':
       if (ext) toExt({ t: 'cmd', cmd: c });
@@ -247,8 +248,12 @@ function runCmd(c) {
   }
 }
 
+// Phone touchpad -> pointer on this page (other tabs: the add-on draws it there).
+const localMouse = window.TLMouse({ openTab: (url) => openUrl(url), nav: () => setView('home') });
+
 function runLocal(c) {
   switch (c.c) {
+    case 'mouse': localMouse.handle(c); break;
     case 'scroll':
       if (view === 'file' && pdfDoc) { c.dy > 0 ? pdfGo(1) : pdfGo(-1); }
       else if (view === 'file') $('#fileBox').scrollBy({ top: c.dy * innerHeight * 0.7, behavior: 'smooth' });

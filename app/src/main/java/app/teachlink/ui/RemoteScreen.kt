@@ -1,6 +1,8 @@
 package app.teachlink.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -112,7 +115,18 @@ fun RemoteScreen(modifier: Modifier) {
             }
         }
 
-        Section("Type on the PC", "Goes into the box that has focus on the PC page.") {
+        Section("Mouse pad", "Slide one finger to move the pointer on the PC. Tap = click, tap twice = double-click, " +
+            "hold or two-finger tap = right-click, two fingers up/down = scroll. Click a text box, then type below.") {
+            MousePad()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PadButton("Left", null, Modifier.weight(1f)) { sendCmd(Commands.mouseClick("left")) }
+                PadButton("Double", null, Modifier.weight(1f)) { sendCmd(Commands.mouseClick("double")) }
+                PadButton("Right", null, Modifier.weight(1f)) { sendCmd(Commands.mouseClick("right")) }
+                PadButton("Center", null, Modifier.weight(1f)) { sendCmd(Commands.mouse("center")) }
+            }
+        }
+
+        Section("Type on the PC", "Goes into the box you clicked on the PC page.") {
             OutlinedTextField(
                 typed, { typed = it }, Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -135,6 +149,80 @@ fun RemoteScreen(modifier: Modifier) {
             SwitchRow("Hide the PC screen", blank, "Shows a calm blank screen until you switch it off") {
                 blank = it; sendCmd(Commands.blank(it))
             }
+        }
+    }
+}
+
+/**
+ * Touchpad for the PC pointer. Moves are batched (about 40 a second) with gentle acceleration,
+ * so slow moves are precise and quick flicks cross the whole screen.
+ */
+@Composable
+private fun MousePad() {
+    var speed by remember { mutableStateOf(1f) }
+    var lastTapAt by remember { mutableLongStateOf(0L) }
+    Box(
+        Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF1E293B))
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val first = awaitFirstDown(requireUnconsumed = false)
+                    val startAt = first.uptimeMillis
+                    var maxFingers = 1
+                    var travelled = 0f
+                    var accX = 0f; var accY = 0f; var accScroll = 0f
+                    var lastSend = startAt
+                    var lastMoveAt = startAt
+                    var rightSent = false
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val down = ev.changes.filter { it.pressed }
+                        if (down.isEmpty()) break
+                        maxFingers = maxOf(maxFingers, down.size)
+                        val now = ev.changes.first().uptimeMillis
+                        if (down.size >= 2) {
+                            val dy = down.map { it.position.y - it.previousPosition.y }.average().toFloat()
+                            accScroll += dy; travelled += kotlin.math.abs(dy)
+                        } else if (maxFingers == 1) {
+                            val c = down.first()
+                            val dx = c.position.x - c.previousPosition.x
+                            val dy = c.position.y - c.previousPosition.y
+                            val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                            travelled += dist
+                            val dt = (now - lastMoveAt).coerceAtLeast(1).toFloat()
+                            lastMoveAt = now
+                            val v = dist / density / dt                    // dp per ms
+                            val gain = speed * (1f + (v * 1.6f).coerceAtMost(3f))
+                            accX += dx / density * gain; accY += dy / density * gain
+                            // Long press without moving = right-click.
+                            if (!rightSent && travelled < slop && now - startAt > 650) {
+                                rightSent = true; sendCmd(Commands.mouseClick("right"))
+                            }
+                        }
+                        ev.changes.forEach { it.consume() }
+                        if (now - lastSend >= 25) {
+                            if (accX != 0f || accY != 0f) { sendCmd(Commands.mouseMove(accX, accY)); accX = 0f; accY = 0f }
+                            if (kotlin.math.abs(accScroll) >= 2f) { sendCmd(Commands.mouseScroll(-accScroll / density * 2f)); accScroll = 0f }
+                            lastSend = now
+                        }
+                    }
+                    if (accX != 0f || accY != 0f) sendCmd(Commands.mouseMove(accX, accY))
+                    if (kotlin.math.abs(accScroll) >= 2f) sendCmd(Commands.mouseScroll(-accScroll / density * 2f))
+                    val end = System.currentTimeMillis()
+                    val held = android.os.SystemClock.uptimeMillis() - startAt
+                    if (!rightSent && travelled < slop * 1.5f && held < 400) {
+                        if (maxFingers >= 2) sendCmd(Commands.mouseClick("right"))
+                        else if (end - lastTapAt < 350) { sendCmd(Commands.mouseClick("double")); lastTapAt = 0L }
+                        else { sendCmd(Commands.mouseClick("left")); lastTapAt = end }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) { Text("Mouse pad", color = Color(0xFF64748B), style = MaterialTheme.typography.bodySmall) }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Pointer speed", style = MaterialTheme.typography.bodySmall)
+        listOf("Slow" to 0.6f, "Normal" to 1f, "Fast" to 1.6f).forEach { (label, v) ->
+            FilterChip(selected = speed == v, onClick = { speed = v }, label = { Text(label) })
         }
     }
 }
