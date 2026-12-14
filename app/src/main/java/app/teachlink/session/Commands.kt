@@ -38,6 +38,8 @@ object Commands {
     fun drawMove(pts: List<Pair<Float, Float>>) =
         cmd("draw", "op" to "move", "pts" to org.json.JSONArray(pts.map { org.json.JSONArray().put(r4(it.first)).put(r4(it.second)) }))
     fun draw(op: String) = cmd("draw", "op" to op)
+    /** Class lock on the PC: close other browsers (via the USB launcher) and/or close tabs the phone didn't open. */
+    fun lock(browsers: Boolean? = null, tabs: Boolean? = null) = cmd("lock", "browsers" to browsers, "tabs" to tabs)
     fun drawBoard(color: String) = cmd("draw", "op" to "board", "color" to color)
     private fun r4(v: Float) = Math.round(v * 10000) / 10000.0
     /** Class camera on the PC: op = video-start, video-stop, photos-start, photos-stop, snap, list, delete, delete-all. */

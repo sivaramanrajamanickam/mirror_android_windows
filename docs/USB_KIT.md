@@ -25,3 +25,9 @@ TIPS
 - Internet mode: put your worker address in TeachLink\config.js.
 - Class-camera files: TeachLink\Downloads\TeachLink\Recordings. Delete them any time
   (from the phone, from the camera page, or in File Explorer).
+
+## Class lock (other browsers)
+
+While TeachLink's Firefox is open, the launcher closes any other web browser (Chrome, Edge, Brave, Opera, another Firefox, and so on) that is opened on the PC, within about 2 seconds. It starts **on** every time you run `START_TEACHLINK.bat`, and Private Browsing is turned off in TeachLink's Firefox. You can switch it off from the phone (Remote → Classroom → "Class lock: close other browsers"). "Class lock: only tabs I open" additionally closes new tabs that you didn't open from the phone.
+
+Limits: it works for the Windows account you are signed in with and needs no admin rights, so a student who opens Task Manager and ends the TeachLink PowerShell window can stop it. It doesn't block non-browser programs. If the PC blocks PowerShell, the lock is not available (the phone tells you).

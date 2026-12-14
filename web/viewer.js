@@ -240,6 +240,10 @@ function runCmd(c) {
       if (ext) toExt({ t: 'cmd', cmd: c });
       else send({ t: 'pc', ev: { kind: 'camera', error: 'The class camera needs the TeachLink Firefox add-on from the USB kit.' } });
       break;
+    case 'lock':
+      if (ext) toExt({ t: 'cmd', cmd: c });
+      else toast('Class lock needs the TeachLink Firefox add-on.', 'bad', 6000);
+      break;
     case 'import':
     case 'follow': case 'tab': case 'scroll': case 'zoom': case 'type': case 'key': case 'click': case 'find': case 'media':
       // Other tabs are the add-on's job; the TeachLink tab handles its own content.

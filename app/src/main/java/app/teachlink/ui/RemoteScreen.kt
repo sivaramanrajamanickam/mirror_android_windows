@@ -61,6 +61,8 @@ fun RemoteScreen(modifier: Modifier) {
     var link by remember { mutableStateOf("") }
     var typed by remember { mutableStateOf("") }
     var blank by remember { mutableStateOf(false) }
+    var lockBrowsers by remember { mutableStateOf(true) }
+    var lockTabs by remember { mutableStateOf(false) }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (!st.running) NotRunningHint()
@@ -150,6 +152,13 @@ fun RemoteScreen(modifier: Modifier) {
         Section("Classroom") {
             SwitchRow("Hide the PC screen", blank, "Shows a calm blank screen until you switch it off") {
                 blank = it; sendCmd(Commands.blank(it))
+            }
+            SwitchRow("Class lock: close other browsers", lockBrowsers,
+                "Chrome, Edge and other browsers opened on the PC close within 2 seconds. On by default. Only TeachLink's Firefox can browse. Ends when it closes.") {
+                lockBrowsers = it; sendCmd(Commands.lock(browsers = it))
+            }
+            SwitchRow("Class lock: only tabs I open", lockTabs, "New tabs in TeachLink's Firefox that you didn't open from the phone are closed.") {
+                lockTabs = it; sendCmd(Commands.lock(tabs = it))
             }
         }
     }

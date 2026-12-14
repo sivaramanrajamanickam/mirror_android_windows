@@ -4,6 +4,31 @@ const VERSION = browser.runtime.getManifest().version;
 let viewerTab = null;   // the TeachLink page
 let followTab = null;   // tab that copies what you do in GeckoBrowser ("Follow me")
 let cameraTab = null;
+// Class lock: tabs the teacher opened (from the phone) stay; any other new tab or window is closed.
+const lock = { browsers: true, tabs: false };  // the USB launcher starts with the browser lock on
+const allowedTabs = new Set();
+function allowed(id) { return id === viewerTab || id === cameraTab || id === followTab || allowedTabs.has(id); }
+browser.tabs.onCreated.addListener((t) => {
+  if (!lock.tabs || allowed(t.id)) return;
+  setTimeout(() => { if (!allowed(t.id)) browser.tabs.remove(t.id).then(() => toast('Class lock: a new tab was closed.', 'bad')).catch(() => {}); }, 300);
+});
+async function setLock(c) {
+  if (typeof c.tabs === 'boolean') {
+    lock.tabs = c.tabs;
+    if (c.tabs) for (const t of await browser.tabs.query({})) allowedTabs.add(t.id); // tabs already open stay
+  }
+  if (typeof c.browsers === 'boolean') {
+    try {
+      const r = await fetch(`http://127.0.0.1:8770/lock?browsers=${c.browsers ? 1 : 0}`, { method: 'POST', headers: { 'X-TeachLink': '1' } });
+      const j = await r.json(); lock.browsers = !!j.browsers;
+      if (c.browsers) toast(j.closed ? `Class lock on: closed ${j.closed} other browser window(s).` : 'Class lock on: other browsers will be closed.', 'ok');
+    } catch {
+      lock.browsers = false;
+      toast('Class lock needs TeachLink started with START_TEACHLINK on this PC (PowerShell was blocked here).', 'bad');
+    }
+  }
+  pcEvent({ kind: 'lock', browsers: lock.browsers, tabs: lock.tabs });
+}
 
 function toViewer(msg) { if (viewerTab != null) browser.tabs.sendMessage(viewerTab, { to: 'viewer', msg }).catch(() => {}); }
 function toast(msg, kind) { toViewer({ t: 'toast', msg, kind }); }
@@ -18,7 +43,7 @@ async function activeTab() {
 browser.runtime.onMessage.addListener((m, sender) => {
   if (m.t === 'viewer-hello') { viewerTab = sender.tab.id; return Promise.resolve({ version: VERSION }); }
   if (m.t === 'from-viewer') { if (sender.tab) viewerTab = sender.tab.id; handle(m.msg); return; }
-  if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) { browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }); return; }
+  if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) { browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }).then((t) => allowedTabs.add(t.id)); return; }
   if (m.t === 'nav' && sender.tab && ['back', 'forward', 'reload'].includes(m.op)) { tabOp(m.op); return; }
   if (m.t === 'camera-state') { pcEvent({ kind: 'camera', ...m.state }); return; }
   if (m.t === 'camera-front' && sender.tab) { return browser.tabs.update(sender.tab.id, { active: true }).then(() => true); }
@@ -26,6 +51,7 @@ browser.runtime.onMessage.addListener((m, sender) => {
 });
 
 browser.tabs.onRemoved.addListener((id) => {
+  allowedTabs.delete(id);
   if (id === viewerTab) viewerTab = null;
   if (id === followTab) followTab = null;
   if (id === cameraTab) { cameraTab = null; browser.storage.local.set({ rec: { video: false, photos: false } }); }
@@ -38,7 +64,7 @@ async function handle(msg) {
     switch (c.c) {
       case 'open': {
         const win = viewerTab != null ? (await browser.tabs.get(viewerTab)).windowId : undefined;
-        await browser.tabs.create({ url: c.url, active: true, windowId: win });
+        const nt = await browser.tabs.create({ url: c.url, active: true, windowId: win }); allowedTabs.add(nt.id);
         break;
       }
       case 'tab': await tabOp(c.op); break;
@@ -58,6 +84,7 @@ async function handle(msg) {
       case 'follow': await follow(c); break;
       case 'import': await importData(c); break;
       case 'camera': await camera(c); break;
+      case 'lock': await setLock(c); break;
     }
   } catch (e) { toast('Firefox: ' + e.message, 'bad'); }
 }

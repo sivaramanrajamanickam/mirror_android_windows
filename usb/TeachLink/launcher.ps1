@@ -136,7 +136,7 @@ $mimes = @{
 }
 $handlers = @{}
 foreach ($k in $office.ToCharArray()) { foreach ($m in $mimes["$k"]) { $handlers[$m] = @{ action = 'useSystemDefault'; ask = $false } } }
-$policies = @{ policies = @{ Handlers = @{ mimeTypes = $handlers }; DisableDefaultBrowserAgent = $true } } | ConvertTo-Json -Depth 8
+$policies = @{ policies = @{ Handlers = @{ mimeTypes = $handlers }; DisableDefaultBrowserAgent = $true; DisablePrivateBrowsing = $true } } | ConvertTo-Json -Depth 8
 foreach ($app in 'App\Firefox64', 'App\Firefox') {
   $d = Join-Path $ff.Dir $app
   if (Test-Path $d) { New-Item -ItemType Directory -Force -Path "$d\distribution" | Out-Null; [IO.File]::WriteAllText("$d\distribution\policies.json", $policies) }
@@ -158,12 +158,56 @@ if ($recovered.Count) { $start += '&recovered=' + [uri]::EscapeDataString(($reco
 Start-Process -FilePath $ff.Exe -ArgumentList "`"$start`""
 
 # Wait until every Firefox started from this USB has closed.
-Start-Sleep -Seconds 8
+# Meanwhile, listen on this PC only (127.0.0.1) for the TeachLink add-on's "class lock" switch: while it
+# is on, other web browsers that get opened on this Windows account are closed within ~2 seconds.
+# Closing your own programs needs no administrator rights; nothing is installed or changed.
 $ffDir = $ff.Dir
+$lockBrowsers = $true   # on from the start; the phone can switch it off
+Write-Host "Class lock is ON: other web browsers on this PC will be closed while TeachLink runs."
+$otherBrowsers = 'chrome', 'msedge', 'brave', 'opera', 'opera_gx', 'vivaldi', 'iexplore', 'firefox', 'yandex', 'chromium', 'waterfox', 'librewolf', 'tor', 'ucbrowser', 'maxthon', 'coccoc', 'browser'
+$listener = $null
+try { $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 8770); $listener.Start() } catch { $listener = $null }
+
+function Close-OtherBrowsers {
+  $closed = 0
+  foreach ($p in (Get-Process -Name $otherBrowsers -ErrorAction SilentlyContinue)) {
+    $path = $null; try { $path = $p.Path } catch { }
+    if ($path -and $path.StartsWith($ffDir, [StringComparison]::OrdinalIgnoreCase)) { continue }  # our own Firefox
+    try { $p.Kill(); $closed++ } catch { }  # another user's or a protected process: leave it
+  }
+  return $closed
+}
+
+function Serve-Lock {
+  if (-not $listener -or -not $listener.Pending()) { return }
+  $client = $listener.AcceptTcpClient()
+  try {
+    $client.ReceiveTimeout = 2000
+    $stream = $client.GetStream()
+    $reader = New-Object IO.StreamReader($stream)
+    $first = $reader.ReadLine(); $okHeader = $false
+    while ($true) { $h = $reader.ReadLine(); if ($h -eq $null -or $h -eq '') { break }; if ($h -match '^X-TeachLink:\s*1') { $okHeader = $true } }
+    $status = '403 Forbidden'; $body = '{"error":"forbidden"}'
+    # Only the add-on can send the custom header (web pages would need a CORS preflight, which we never answer).
+    if ($okHeader -and $first -match '^POST /lock\?browsers=([01])') {
+      $script:lockBrowsers = ($matches[1] -eq '1')
+      $n = 0; if ($script:lockBrowsers) { $n = Close-OtherBrowsers }
+      $status = '200 OK'; $body = '{"browsers":' + $script:lockBrowsers.ToString().ToLower() + ',"closed":' + $n + '}'
+    } elseif ($okHeader -and $first -match '^GET /lock') {
+      $status = '200 OK'; $body = '{"browsers":' + $script:lockBrowsers.ToString().ToLower() + '}'
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes("HTTP/1.1 $status`r`nContent-Type: application/json`r`nContent-Length: $([Text.Encoding]::UTF8.GetByteCount($body))`r`nConnection: close`r`n`r`n$body")
+    $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+  } catch { } finally { $client.Close() }
+}
+
+$t0 = Get-Date
 do {
-  Start-Sleep -Seconds 3
+  for ($i = 0; $i -lt 10; $i++) { Serve-Lock; Start-Sleep -Milliseconds 200 }
+  if ($lockBrowsers) { [void](Close-OtherBrowsers) }
   $running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($ffDir, [StringComparison]::OrdinalIgnoreCase) }
-} while ($running)
+} while ($running -or ((Get-Date) - $t0).TotalSeconds -lt 10)
+if ($listener) { try { $listener.Stop() } catch { } }
 
 # ---------------------------------------------------------------- after a clean exit
 try {
