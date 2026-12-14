@@ -1,5 +1,6 @@
 name: Server check
-# Quick check that the internet-mode server on Cloudflare answers (the API part, not just the web page).
+# Quick check that the internet-mode server on Cloudflare answers (the API part, not just the web page),
+# and that it serves the same web files as this commit (Cloudflare can lose its GitHub link).
 on:
   workflow_dispatch:
   push:
@@ -12,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Wait for Cloudflare to finish deploying
-        run: sleep 60
+        run: sleep 150
       - name: API answers with JSON
         run: |
           set -u
