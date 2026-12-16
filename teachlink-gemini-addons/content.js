@@ -1,5 +1,5 @@
 // TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (scroll, type, slides across ALL iframes via real DOM clicks, laser, Follow me) when the phone asks.
+// (scroll, type, slides across ALL iframes via real DOM clicks, Google Drive PDFs, laser, Follow me) when the phone asks.
 // Shows the REC badge in the top frame.
 'use strict';
 (() => {
@@ -28,7 +28,7 @@
     }
   });
 
-  // ---------------------------------------------------------------- Cross-Iframe Slide Presentation DOM Control
+  // ---------------------------------------------------------------- Cross-Iframe Slide & Drive PDF DOM Control
   function isVisible(el) {
     if (!el || typeof el.getBoundingClientRect !== 'function') return false;
     const r = el.getBoundingClientRect();
@@ -79,7 +79,6 @@
   }
 
   function findGoogleSlidesNavButton(isNext) {
-    // Specific Google Slides presentation / embed viewer controls + generic slide deck controls
     const specificSelectors = isNext
       ? [
           '.punch-viewer-nav-next',
@@ -141,8 +140,15 @@
     return best;
   }
 
+  function findDrivePdfScroller() {
+    const known = document.querySelector('.ndfHFb-c4YZDc-cYSp0e-DARUcf, .ndfHFb-c4YZDc-s2gQvd');
+    if (known && known.scrollHeight > known.clientHeight + 10) return known;
+    return null;
+  }
+
   function stepSlideInCurrentFrame(dir) {
     const isNext = (dir === 'next');
+    const isDrivePdfFrame = /drive\.google\.com\/file\/.*\/preview/i.test(location.href) || !!findDrivePdfScroller();
     const isSlidesFrame = /docs\.google\.com\/presentation|slides|present|embed/i.test(location.href) ||
       !!document.querySelector('.punch-viewer-content, .punch-viewer-nav-next, .punch-viewer-nav-prev, .punch-viewer-svgpage');
 
@@ -153,9 +159,19 @@
       return { handled: true, mode: 'dom-button', frameUrl: location.href };
     }
 
-    // 2. If this frame holds a presentation stage/canvas, click right side (next) or left side (prev)
-    //    (In Google Slides presentation mode, clicking the slide canvas advances forward;
-    //    for backward when no prev button is visible, focus stage and dispatch DOM click + key fallback.)
+    // 2. If in Google Drive PDF /preview, scroll the PDF container by ~85% of viewport height
+    if (isDrivePdfFrame) {
+      const pdfBox = findDrivePdfScroller() || scroller();
+      if (pdfBox && pdfBox.scrollHeight > pdfBox.clientHeight + 10) {
+        pdfBox.scrollBy({
+          top: (isNext ? 1 : -1) * Math.max(240, (pdfBox.clientHeight || innerHeight) * 0.85),
+          behavior: 'smooth'
+        });
+        return { handled: true, mode: 'drive-pdf-scroll', frameUrl: location.href };
+      }
+    }
+
+    // 3. If this frame holds a presentation stage/canvas, click right side (next) or left side (prev)
     const stage = findPresentationStage();
     if (stage && (isSlidesFrame || !isTop)) {
       const r = stage.getBoundingClientRect();
@@ -166,7 +182,6 @@
       if (isNext) {
         dispatchRealDomClick(hit, cx, cy);
       } else {
-        // Focus the stage via DOM click on a neutral corner first, then send Left/PageUp key on focused stage
         dispatchRealDomClick(stage, r.left + 8, r.top + 8);
         key('ArrowLeft', stage);
         key('PageUp', stage);
@@ -174,7 +189,7 @@
       return { handled: true, mode: 'dom-stage', frameUrl: location.href };
     }
 
-    // 3. Top-level fallback when no presentation stage exists in any iframe
+    // 4. Top-level fallback when no presentation stage exists in any iframe
     if (isTop) {
       key(isNext ? 'ArrowRight' : 'ArrowLeft');
       key(isNext ? 'PageDown' : 'PageUp');
@@ -184,6 +199,9 @@
 
   // ---------------------------------------------------------------- acting on a page
   function scroller() {
+    const pdfBox = findDrivePdfScroller();
+    if (pdfBox) return pdfBox;
+
     const se = document.scrollingElement || document.documentElement;
     if (se.scrollHeight > innerHeight + 10) return se;
     let best = se, area = 0;
