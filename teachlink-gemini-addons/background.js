@@ -341,9 +341,9 @@ browser.downloads.onChanged.addListener(async (delta) => {
   }
 });
 
-// ------------------------------------------------------------------ Slide & Document Navigation Across Frames
+// ------------------------------------------------------------------ Strict Single-Step Slide & Frame Dispatch
 let lastSlideDispatchTs = 0;
-let lastSlideOp = '';
+let slideDispatchInFlight = false;
 
 async function dispatchToAllFrames(tabId, payload) {
   let frames = [];
@@ -383,11 +383,15 @@ async function dispatchToAllFrames(tabId, payload) {
 
 async function dispatchSlideToAllFrames(tabId, op) {
   const now = Date.now();
-  // Deduplicate rapid double-fires for the same slide step within 140ms so Slides doesn't skip or jump
-  if (op === lastSlideOp && now - lastSlideDispatchTs < 140) return;
+  // Single-flight + 500ms lock guarantees a single click/tap can never jump 2 slides
+  if (slideDispatchInFlight || now - lastSlideDispatchTs < 500) return;
+  slideDispatchInFlight = true;
   lastSlideDispatchTs = now;
-  lastSlideOp = op;
-  return dispatchToAllFrames(tabId, { cmd: { c: 'slide', op } });
+  try {
+    await dispatchToAllFrames(tabId, { cmd: { c: 'slide', op } });
+  } finally {
+    setTimeout(() => { slideDispatchInFlight = false; }, 120);
+  }
 }
 
 // ------------------------------------------------------------------ Runtime Messaging
