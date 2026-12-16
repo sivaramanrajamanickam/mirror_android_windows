@@ -29,15 +29,14 @@ jobs:
           echo "Signing version: $VERSION"
 
       - name: Sign extension with web-ext
-        env:
-          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           mkdir -p tmp-signed-xpi
           npx --yes web-ext@latest sign \
             --source-dir teachlink-gemini-addons \
             --artifacts-dir tmp-signed-xpi \
-            --channel unlisted
+            --channel unlisted \
+            --api-key "${{ secrets.AMO_JWT_ISSUER }}" \
+            --api-secret "${{ secrets.AMO_JWT_SECRET }}"
 
       - name: Upload signed XPI artifact
         uses: actions/upload-artifact@v7
