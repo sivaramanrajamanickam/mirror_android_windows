@@ -45,13 +45,13 @@
     </div>
 
     <div class="card">
-      <h2>Google Docs / Sheets / Slides Auto-Converter</h2>
-      <p class="muted small">Converts <b>.doc, .docx, .xls, .xlsx, .ppt, .pptx</b> into native Google Docs, Sheets, and Slides—and tracks every converted file hash on the USB ledger (<b>Downloads/TeachLink/converted-ledger.json</b>) so duplicates are never uploaded twice.</p>
+      <h2>Google Docs / Sheets / Slides / PDF Auto-Converter</h2>
+      <p class="muted small">Converts <b>.doc, .docx, .xls, .xlsx, .ppt, .pptx</b> into Google Docs, Sheets, and Slides—and opens <b>.pdf</b> files in Google Drive Preview for full remote control—while tracking every file hash on the USB ledger (<b>Downloads/TeachLink/converted-ledger.json</b>) so duplicates are never uploaded twice.</p>
 
       <div id="dropZone" class="drop">
-        <b>Drop USB Office files here or click to select</b><br>
-        <span class="small muted">Supports Word, Excel, PowerPoint, CSV, ODT, ODS, ODP</span>
-        <input type="file" id="filePicker" multiple accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.csv,.txt" style="display:none">
+        <b>Drop USB Office or PDF files here or click to select</b><br>
+        <span class="small muted">Supports Word, Excel, PowerPoint, PDF, CSV, ODT, ODS, ODP</span>
+        <input type="file" id="filePicker" multiple accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.odt,.ods,.odp,.rtf,.csv,.txt" style="display:none">
       </div>
       <p id="convStatus" class="small" style="color:#a7f3d0"></p>
 
@@ -64,8 +64,8 @@
           <input type="text" id="folderId" placeholder="Leave blank for My Drive root">
           <div class="small muted">Add this Redirect URI in Google Cloud Console:</div>
           <div id="redirectUri" class="mono"></div>
-          <label class="row"><input type="checkbox" id="autoConvert" checked> Auto-convert downloaded Office files</label>
-          <label class="row"><input type="checkbox" id="openAfterConvert" checked> Open converted Google Doc/Sheet/Slide in a tab</label>
+          <label class="row"><input type="checkbox" id="autoConvert" checked> Auto-convert downloaded Office & PDF files</label>
+          <label class="row"><input type="checkbox" id="openAfterConvert" checked> Open converted Google Doc/Sheet/Slide/PDF in a tab</label>
           <button id="bSaveDrive" class="primary">Save Drive Settings</button>
           <button id="bAuthDrive" class="ok">Sign in to Google Drive</button>
           <hr style="border-color:#2a2845">
