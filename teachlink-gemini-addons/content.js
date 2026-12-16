@@ -1,9 +1,13 @@
 // TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (controlled 2D scroll/pan, slide-by-slide control across /localpresent, optional transparent D-pad, laser, Follow me)
-// when the phone asks. Shows the REC badge in the top frame.
+// (controlled 2D scroll/pan, slide-by-slide control across /present & /localpresent,
+// optional transparent D-pad, laser, Follow me) when the phone asks. Shows the REC badge in the top frame.
 'use strict';
 (() => {
+  if (window.__teachLinkContentLoaded) return;
+  window.__teachLinkContentLoaded = true;
+
   const isTop = (window.top === window);
+  const isPresentFrame = /\/(present|localpresent|preview)\b/i.test(location.href);
 
   // ---------------------------------------------------------------- TeachLink page bridge (top frame only)
   const isPrivateHost = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname) && location.port === '8765';
@@ -19,6 +23,7 @@
   }
 
   browser.runtime.onMessage.addListener((m) => {
+    if (!m) return;
     if (m.to === 'viewer') {
       if (isViewer) window.postMessage({ tl: 'from-ext', msg: m.msg }, '*');
       return;
@@ -54,7 +59,7 @@
   function isVisible(el) {
     if (!el || typeof el.getBoundingClientRect !== 'function') return false;
     const r = el.getBoundingClientRect();
-    if (r.width < 8 || r.height < 8) return false;
+    if (r.width < 6 || r.height < 6) return false;
     const st = getComputedStyle(el);
     return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
   }
@@ -88,15 +93,32 @@
   }
 
   function findGoogleSlidesNavButton(isNext) {
-    const selectors = isNext
-      ? ['.punch-viewer-nav-next', '[aria-label="Next slide"]', '[data-tooltip="Next slide"]']
-      : ['.punch-viewer-nav-prev', '[aria-label="Previous slide"]', '[data-tooltip="Previous slide"]'];
+    const exactSelectors = isNext
+      ? ['.punch-viewer-nav-next', '[aria-label="Next slide"]', '[aria-label="Next (→)"]', '[data-tooltip="Next slide"]']
+      : ['.punch-viewer-nav-prev', '[aria-label="Previous slide"]', '[aria-label="Previous (←)"]', '[data-tooltip="Previous slide"]'];
 
-    for (const sel of selectors) {
+    for (const sel of exactSelectors) {
       for (const node of document.querySelectorAll(sel)) {
-        if (isVisible(node)) return node;
+        if (node.closest('#tl-dpad-host') || !isVisible(node)) continue;
+        return node;
       }
     }
+
+    // Fallback for localized or labeled next/previous controls inside /present or /localpresent
+    for (const node of document.querySelectorAll('button, [role="button"]')) {
+      if (node.closest('#tl-dpad-host') || !isVisible(node)) continue;
+      const meta = (
+        (node.getAttribute('aria-label') || '') + ' ' +
+        (node.getAttribute('title') || '') + ' ' +
+        (node.getAttribute('data-tooltip') || '')
+      ).toLowerCase();
+      if (meta.includes('edit')) continue;
+      const matched = isNext
+        ? (meta.includes('next') || meta.includes('→'))
+        : (meta.includes('previous') || meta.includes('prev') || meta.includes('←'));
+      if (matched) return node;
+    }
+
     return null;
   }
 
@@ -106,13 +128,14 @@
       '.punch-viewer-page-wrapper',
       '.punch-viewer-svgpage',
       '.punch-present-iframe',
+      'canvas',
       '[role="presentation"]'
     ];
     let best = null;
     let bestArea = 0;
     for (const sel of stageSelectors) {
       for (const el of document.querySelectorAll(sel)) {
-        if (!isVisible(el)) continue;
+        if (el.closest('#tl-dpad-host') || !isVisible(el)) continue;
         const r = el.getBoundingClientRect();
         const area = r.width * r.height;
         if (area > bestArea && r.width >= 160 && r.height >= 100) {
@@ -124,23 +147,76 @@
     return best;
   }
 
+  function isSlidesContext() {
+    return (
+      isPresentFrame ||
+      /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
+      !!document.querySelector('iframe[src*="localpresent"], iframe[src*="present"], .punch-viewer-content, .punch-viewer-svgpage')
+    );
+  }
+
   let lastFrameStepTs = 0;
 
+  function clickOrStepInThisFrame(dir) {
+    if (dir !== 'next' && dir !== 'prev') return false;
+    const isNext = (dir === 'next');
+
+    const navBtn = findGoogleSlidesNavButton(isNext);
+    if (navBtn) {
+      dispatchRealDomClick(navBtn);
+      return true;
+    }
+
+    if (isPresentFrame) {
+      const stage = findPresentationStage();
+      if (stage && typeof stage.focus === 'function') {
+        try { stage.focus({ preventScroll: true }); } catch {}
+      }
+      key(isNext ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
+      return true;
+    }
+
+    return false;
+  }
+
   function stepSlideInCurrentFrame(dir) {
+    if (dir !== 'next' && dir !== 'prev') return { handled: false, frameUrl: location.href };
+
     const now = Date.now();
-    if (now - lastFrameStepTs < 240) {
+    if (now - lastFrameStepTs < 220) {
       return { handled: true, mode: 'debounced', frameUrl: location.href };
     }
 
-    // Never handle slide stepping in the outer Google Slides /edit shell if /localpresent iframe is present
+    // In the top /edit shell, defer to any /present or /localpresent iframe first
     if (isTop && /docs\.google\.com\/presentation\/.*\/edit/i.test(location.href) &&
-        document.querySelector('iframe[src*="localpresent"]')) {
-      return { handled: false, reason: 'defer-to-localpresent', frameUrl: location.href };
+        document.querySelector('iframe[src*="localpresent"], iframe[src*="present"]')) {
+      try {
+        window.postMessage({ source: 'teachlink', tlStep: dir }, '*');
+      } catch {}
+      for (const frame of document.querySelectorAll('iframe')) {
+        try {
+          frame.contentWindow?.postMessage({ source: 'teachlink', tlStep: dir }, '*');
+        } catch {}
+      }
+      return { handled: true, mode: 'routed-to-present-iframe', frameUrl: location.href };
     }
 
-    const isNext = (dir === 'next');
-    const isLocalPresent = /\/localpresent|\/present|\/preview/i.test(location.href);
-    const isSlidesFrame = isLocalPresent ||
+    if (isPresentFrame) {
+      lastFrameStepTs = now;
+      const navBtn = findGoogleSlidesNavButton(dir === 'next');
+      if (navBtn) {
+        dispatchRealDomClick(navBtn);
+        return { handled: true, mode: 'present-dom-button', frameUrl: location.href };
+      }
+      const stage = findPresentationStage();
+      if (stage && typeof stage.focus === 'function') {
+        try { stage.focus({ preventScroll: true }); } catch {}
+      }
+      key(dir === 'next' ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
+      return { handled: true, mode: 'present-arrow', frameUrl: location.href };
+    }
+
+    const isSlidesFrame =
       /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
       !!document.querySelector('.punch-viewer-content, .punch-viewer-nav-next, .punch-viewer-nav-prev, .punch-viewer-svgpage');
 
@@ -149,22 +225,26 @@
     }
 
     lastFrameStepTs = now;
-
-    // 1. Prefer Google Slides' explicit Next/Previous slide button
-    const navBtn = findGoogleSlidesNavButton(isNext);
-    if (navBtn) {
-      dispatchRealDomClick(navBtn);
-      return { handled: true, mode: 'dom-button', frameUrl: location.href };
+    const clicked = clickOrStepInThisFrame(dir);
+    if (clicked) {
+      return { handled: true, mode: 'slides-dom-button', frameUrl: location.href };
     }
 
-    // 2. Otherwise focus stage and send ONE ArrowRight / ArrowLeft key step
     const stage = findPresentationStage();
     if (stage && typeof stage.focus === 'function') {
       try { stage.focus({ preventScroll: true }); } catch {}
     }
-    key(isNext ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
+    key(dir === 'next' ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
     return { handled: true, mode: 'single-arrow', frameUrl: location.href };
   }
+
+  window.addEventListener('message', (event) => {
+    const data = event?.data;
+    if (!data || data.source !== 'teachlink') return;
+    if (data.tlStep === 'next' || data.tlStep === 'prev') {
+      clickOrStepInThisFrame(data.tlStep);
+    }
+  });
 
   // ---------------------------------------------------------------- Controlled 2D Scroll & Sideways Pan
   function findDrivePdfScroller() {
@@ -202,6 +282,7 @@
     let bestScore = 0;
 
     for (const el of document.querySelectorAll('div, main, section, article')) {
+      if (el.closest('#tl-dpad-host')) continue;
       const s = getComputedStyle(el);
       const canY = /(auto|scroll|overlay)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 8;
       const canX = /(auto|scroll|overlay)/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 8;
@@ -237,7 +318,6 @@
       if (stepY) target.scrollTop += stepY;
     }
 
-    // Dispatch synthetic wheel event for canvas/spreadsheet viewers (e.g., Google Sheets)
     const wheelTarget = document.elementFromPoint(innerWidth * 0.5, innerHeight * 0.5) || target;
     try {
       wheelTarget.dispatchEvent(new WheelEvent('wheel', {
@@ -275,20 +355,58 @@
   // ---------------------------------------------------------------- Optional Transparent On-Screen Console D-Pad
   let dpadHost = null;
   let dpadVisible = false;
+  let dpadHoldTimer = 0;
+
+  function stopDpadHold() {
+    if (dpadHoldTimer) {
+      clearInterval(dpadHoldTimer);
+      dpadHoldTimer = 0;
+    }
+  }
+
+  function triggerDpadButton(dir) {
+    if (dir === 'up') {
+      pan2D(0, -1);
+    } else if (dir === 'down') {
+      pan2D(0, 1);
+    } else if (dir === 'left') {
+      if (isSlidesContext()) {
+        stepSlideInCurrentFrame('prev');
+        browser.runtime.sendMessage({ t: 'from-viewer', msg: { t: 'cmd', cmd: { c: 'slide', op: 'prev' } } }).catch?.(() => {});
+      } else {
+        pan2D(-1, 0);
+      }
+    } else if (dir === 'right') {
+      if (isSlidesContext()) {
+        stepSlideInCurrentFrame('next');
+        browser.runtime.sendMessage({ t: 'from-viewer', msg: { t: 'cmd', cmd: { c: 'slide', op: 'next' } } }).catch?.(() => {});
+      } else {
+        pan2D(1, 0);
+      }
+    } else if (dir === 'hide') {
+      setDpadVisible(false);
+    }
+  }
 
   function setDpadVisible(force) {
     if (!isTop) return;
     dpadVisible = typeof force === 'boolean' ? force : !dpadVisible;
+    stopDpadHold();
     if (!dpadVisible) {
       if (dpadHost) dpadHost.remove();
       dpadHost = null;
       return;
     }
-    if (dpadHost) return;
+    if (dpadHost && document.contains(dpadHost)) return;
+    if (dpadHost) {
+      dpadHost.remove();
+      dpadHost = null;
+    }
 
     dpadHost = document.createElement('div');
-    dpadHost.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
-    const sh = dpadHost.attachShadow({ mode: 'closed' });
+    dpadHost.id = 'tl-dpad-host';
+    dpadHost.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+    const sh = dpadHost.attachShadow({ mode: 'open' });
     sh.innerHTML = `
       <style>
         .pad {
@@ -304,15 +422,17 @@
         button {
           pointer-events: auto;
           border: 1px solid rgba(255,255,255,0.28);
-          background: rgba(15, 23, 42, 0.34);
-          color: rgba(255,255,255,0.88);
+          background: rgba(15, 23, 42, 0.42);
+          color: rgba(255,255,255,0.92);
           backdrop-filter: blur(4px);
           border-radius: 12px;
           font: 700 18px/1 system-ui, sans-serif;
           cursor: pointer;
           user-select: none;
+          touch-action: manipulation;
         }
-        button:active { background: rgba(99, 102, 241, 0.72); }
+        button:hover { background: rgba(30, 41, 59, 0.68); }
+        button:active { background: rgba(99, 102, 241, 0.78); }
         .empty { pointer-events: none; }
         .close {
           position: fixed;
@@ -324,34 +444,56 @@
           border-radius: 8px;
         }
       </style>
-      <button class="close" title="Hide D-Pad">✕</button>
+      <button type="button" class="close" title="Hide D-Pad">✕</button>
       <div class="pad">
         <span class="empty"></span>
-        <button data-dir="up" title="Scroll Up">▲</button>
+        <button type="button" data-dir="up" title="Scroll Up">▲</button>
         <span class="empty"></span>
-        <button data-dir="left" title="Left / Prev">◀</button>
-        <button data-dir="hide" title="Toggle D-Pad">●</button>
-        <button data-dir="right" title="Right / Next">▶</button>
+        <button type="button" data-dir="left" title="Left / Prev">◀</button>
+        <button type="button" data-dir="hide" title="Toggle D-Pad">●</button>
+        <button type="button" data-dir="right" title="Right / Next">▶</button>
         <span class="empty"></span>
-        <button data-dir="down" title="Scroll Down">▼</button>
+        <button type="button" data-dir="down" title="Scroll Down">▼</button>
         <span class="empty"></span>
       </div>
     `;
 
-    sh.querySelector('.close').addEventListener('click', () => setDpadVisible(false));
+    sh.querySelector('.close').addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDpadVisible(false);
+    }, true);
+
     sh.querySelectorAll('button[data-dir]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+      const dir = btn.dataset.dir;
+      let firedOnDown = false;
+
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        const d = btn.dataset.dir;
-        const isSlides = /docs\.google\.com\/presentation|slides|present/i.test(location.href) ||
-          !!document.querySelector('iframe[src*="localpresent"], .punch-viewer-content');
-        if (d === 'up') pan2D(0, -1);
-        else if (d === 'down') pan2D(0, 1);
-        else if (d === 'left') isSlides ? browser.runtime.sendMessage({ t: 'from-viewer', msg: { t: 'cmd', cmd: { c: 'slide', op: 'prev' } } }) : pan2D(-1, 0);
-        else if (d === 'right') isSlides ? browser.runtime.sendMessage({ t: 'from-viewer', msg: { t: 'cmd', cmd: { c: 'slide', op: 'next' } } }) : pan2D(1, 0);
-        else if (d === 'hide') setDpadVisible(false);
-      });
+        firedOnDown = true;
+        triggerDpadButton(dir);
+
+        if (dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right') {
+          stopDpadHold();
+          const repeatMs = isSlidesContext() && (dir === 'left' || dir === 'right') ? 650 : 140;
+          dpadHoldTimer = setInterval(() => triggerDpadButton(dir), repeatMs);
+        }
+      }, true);
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (firedOnDown) {
+          firedOnDown = false;
+          return;
+        }
+        triggerDpadButton(dir);
+      }, true);
     });
+
+    window.addEventListener('mouseup', stopDpadHold, true);
+    window.addEventListener('blur', stopDpadHold, true);
 
     document.documentElement.append(dpadHost);
   }
@@ -391,7 +533,6 @@
         if (drawLayer) drawLayer.handle(c);
         break;
       case 'mouse':
-        // Cursor movement only — never scroll on cursor movement
         if (vmouse) vmouse.handle(c);
         break;
       case 'scroll':
