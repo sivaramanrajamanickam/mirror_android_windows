@@ -1,6 +1,6 @@
 // TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (scroll, type, slides across ALL iframes including /localpresent, Google Drive PDFs, laser, Follow me) when the phone asks.
-// Shows the REC badge in the top frame.
+// (continuous 2D scroll + sideways Excel/PDF pan, zoom without clipping, slide-by-slide control across /localpresent, laser, Follow me)
+// when the phone asks. Shows the REC badge in the top frame.
 'use strict';
 (() => {
   const isTop = (window.top === window);
@@ -38,7 +38,7 @@
     const codeVal = k === ' ' ? 'Space' : k;
     const kc = KEY_CODES[k] || (k && k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
     const targets = [...new Set([target, document.activeElement, document.body, document, window].filter(Boolean))];
-    for (const type of ['keydown', 'keypress', 'keyup']) {
+    for (const type of ['keydown', 'keyup']) {
       const ev = new KeyboardEvent(type, {
         key: k, code: codeVal, keyCode: kc, which: kc,
         bubbles: true, cancelable: true, composed: true, view: window
@@ -51,18 +51,17 @@
     }
   }
 
-  // ---------------------------------------------------------------- Cross-Iframe Slide & Drive PDF DOM Control
+  // ---------------------------------------------------------------- Cross-Iframe Slide-by-Slide Control
   function isVisible(el) {
     if (!el || typeof el.getBoundingClientRect !== 'function') return false;
     const r = el.getBoundingClientRect();
-    if (r.width < 10 || r.height < 10) return false;
+    if (r.width < 8 || r.height < 8) return false;
     const st = getComputedStyle(el);
     return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
   }
 
   function dispatchRealDomClick(el, cx, cy) {
     if (!el) return false;
-    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
     if (typeof el.focus === 'function') {
       try { el.focus({ preventScroll: true }); } catch {}
     }
@@ -102,35 +101,12 @@
   }
 
   function findGoogleSlidesNavButton(isNext) {
-    const specificSelectors = isNext
-      ? [
-          '.punch-viewer-nav-next',
-          '[aria-label="Next slide"]',
-          '[aria-label="Next"]',
-          '[data-tooltip="Next slide"]',
-          '[data-tooltip="Next"]',
-          '[aria-label*="Next slide" i]',
-          '[data-tooltip*="Next slide" i]',
-          '[aria-label*="Next" i]',
-          '[title*="Next" i]'
-        ]
-      : [
-          '.punch-viewer-nav-prev',
-          '[aria-label="Previous slide"]',
-          '[aria-label="Previous"]',
-          '[data-tooltip="Previous slide"]',
-          '[data-tooltip="Previous"]',
-          '[aria-label*="Previous slide" i]',
-          '[data-tooltip*="Previous slide" i]',
-          '[aria-label*="Previous" i]',
-          '[aria-label*="Prev" i]',
-          '[title*="Previous" i]',
-          '[title*="Prev" i]'
-        ];
+    const selectors = isNext
+      ? ['.punch-viewer-nav-next', '[aria-label="Next slide"]', '[data-tooltip="Next slide"]']
+      : ['.punch-viewer-nav-prev', '[aria-label="Previous slide"]', '[data-tooltip="Previous slide"]'];
 
-    for (const sel of specificSelectors) {
-      const nodes = document.querySelectorAll(sel);
-      for (const node of nodes) {
+    for (const sel of selectors) {
+      for (const node of document.querySelectorAll(sel)) {
         if (isVisible(node)) return node;
       }
     }
@@ -143,9 +119,7 @@
       '.punch-viewer-page-wrapper',
       '.punch-viewer-svgpage',
       '.punch-present-iframe',
-      '[role="presentation"]',
-      'svg',
-      'canvas'
+      '[role="presentation"]'
     ];
     let best = null;
     let bestArea = 0;
@@ -163,12 +137,7 @@
     return best;
   }
 
-  function findDrivePdfScroller() {
-    const known = document.querySelector('.ndfHFb-c4YZDc-cYSp0e-DARUcf, .ndfHFb-c4YZDc-s2gQvd');
-    if (known && known.scrollHeight > known.clientHeight + 10) return known;
-    return null;
-  }
-
+  // Single-step slide navigation (never sends both ArrowRight and PageDown together)
   function stepSlideInCurrentFrame(dir) {
     const isNext = (dir === 'next');
 
@@ -179,68 +148,136 @@
     }
 
     const isLocalPresent = /\/localpresent|\/present|\/preview/i.test(location.href);
-    const isDrivePdfFrame = /drive\.google\.com\/file\/.*\/preview/i.test(location.href) || !!findDrivePdfScroller();
     const isSlidesFrame = isLocalPresent ||
       /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
       !!document.querySelector('.punch-viewer-content, .punch-viewer-nav-next, .punch-viewer-nav-prev, .punch-viewer-svgpage');
 
-    // 1. Click explicit Google Slides viewer navigation button (.punch-viewer-nav-next / prev)
+    if (!isSlidesFrame && isTop) {
+      return { handled: false, frameUrl: location.href };
+    }
+
+    // 1. Prefer Google Slides' explicit Next/Previous slide button
     const navBtn = findGoogleSlidesNavButton(isNext);
-    if (navBtn && (isLocalPresent || !isTop || !/\/edit/i.test(location.href))) {
+    if (navBtn) {
       dispatchRealDomClick(navBtn);
       return { handled: true, mode: 'dom-button', frameUrl: location.href };
     }
 
-    // 2. Google Drive PDF /preview smooth page scroll
-    if (isDrivePdfFrame) {
-      const pdfBox = findDrivePdfScroller() || scroller();
-      if (pdfBox && pdfBox.scrollHeight > pdfBox.clientHeight + 10) {
-        pdfBox.scrollBy({
-          top: (isNext ? 1 : -1) * Math.max(240, (pdfBox.clientHeight || innerHeight) * 0.85),
-          behavior: 'smooth'
-        });
-        return { handled: true, mode: 'drive-pdf-scroll', frameUrl: location.href };
-      }
-    }
-
-    // 3. Inside /localpresent or /present frame: focus stage + dispatch keyboard navigation + stage click
+    // 2. Otherwise focus stage and send ONE ArrowRight / ArrowLeft key step (avoids double/jump stepping)
     const stage = findPresentationStage();
-    if (stage && (isSlidesFrame || !isTop)) {
-      const r = stage.getBoundingClientRect();
-      dispatchRealDomClick(stage, r.left + 12, r.top + 12);
-      key(isNext ? 'ArrowRight' : 'ArrowLeft', stage);
-      key(isNext ? 'PageDown' : 'PageUp', stage);
-      if (isNext) {
-        const cx = r.left + r.width * 0.78;
-        const cy = r.top + r.height * 0.5;
-        dispatchRealDomClick(document.elementFromPoint(cx, cy) || stage, cx, cy);
-      }
-      return { handled: true, mode: 'localpresent-step', frameUrl: location.href };
+    if (stage && typeof stage.focus === 'function') {
+      try { stage.focus({ preventScroll: true }); } catch {}
     }
-
-    if (isTop) {
-      key(isNext ? 'ArrowRight' : 'ArrowLeft');
-      key(isNext ? 'PageDown' : 'PageUp');
-    }
-    return { handled: false, frameUrl: location.href };
+    key(isNext ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
+    return { handled: true, mode: 'single-arrow', frameUrl: location.href };
   }
 
-  // ---------------------------------------------------------------- acting on a page
-  function scroller() {
+  // ---------------------------------------------------------------- Continuous 2D Scroll & Sideways Pan (PDF + Excel/Sheets)
+  function findDrivePdfScroller() {
+    return document.querySelector('.ndfHFb-c4YZDc-cYSp0e-DARUcf, .ndfHFb-c4YZDc-s2gQvd') || null;
+  }
+
+  function findSheetHorizontalScroller() {
+    const candidates = [
+      '.grid-scrollable-wrapper',
+      '.waffle-grid-container',
+      '.native-scrollbar-x',
+      '[class*="grid"][class*="scroll"]'
+    ];
+    for (const sel of candidates) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isVisible(el) && el.scrollWidth > el.clientWidth + 10) return el;
+      }
+    }
+    return null;
+  }
+
+  function bestScrollContainer(wantHorizontal = false) {
     const pdfBox = findDrivePdfScroller();
-    if (pdfBox) return pdfBox;
+    if (pdfBox && (pdfBox.scrollHeight > pdfBox.clientHeight + 4 || pdfBox.scrollWidth > pdfBox.clientWidth + 4)) {
+      return pdfBox;
+    }
+
+    if (wantHorizontal) {
+      const sheetH = findSheetHorizontalScroller();
+      if (sheetH) return sheetH;
+    }
 
     const se = document.scrollingElement || document.documentElement;
-    if (se.scrollHeight > innerHeight + 10) return se;
-    let best = se, area = 0;
+    let best = se;
+    let bestScore = 0;
+
     for (const el of document.querySelectorAll('div, main, section, article')) {
       const s = getComputedStyle(el);
-      if (/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 10) {
-        const a = el.clientWidth * el.clientHeight; if (a > area) { area = a; best = el; }
+      const canY = /(auto|scroll|overlay)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 8;
+      const canX = /(auto|scroll|overlay)/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 8;
+      if (!canY && !canX) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 80 || r.height < 80) continue;
+      const score = r.width * r.height + (wantHorizontal && canX ? 1e9 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
       }
     }
-    return best;
+
+    if (bestScore > 0) return best;
+    return se;
   }
+
+  // Continuous smooth 2D scroll + sideways pan without eating top/bottom space
+  function pan2D(dx = 0, dy = 0) {
+    const numDx = Number(dx) || 0;
+    const numDy = Number(dy) || 0;
+    const target = bestScrollContainer(Math.abs(numDx) > Math.abs(numDy));
+    if (!target) return;
+
+    const stepX = Math.abs(numDx) <= 5 ? numDx * Math.max(120, innerWidth * 0.35) : numDx;
+    const stepY = Math.abs(numDy) <= 5 ? numDy * Math.max(120, innerHeight * 0.28) : numDy;
+
+    if (target === document.scrollingElement || target === document.documentElement || target === document.body) {
+      window.scrollBy({ left: stepX, top: stepY, behavior: 'auto' });
+    } else {
+      if (stepX) target.scrollLeft += stepX;
+      if (stepY) target.scrollTop += stepY;
+    }
+
+    // Dispatch synthetic wheel event for canvas/spreadsheet viewers (e.g., Google Sheets)
+    const wheelTarget = document.elementFromPoint(innerWidth * 0.5, innerHeight * 0.5) || target;
+    try {
+      wheelTarget.dispatchEvent(new WheelEvent('wheel', {
+        deltaX: stepX,
+        deltaY: stepY,
+        deltaMode: 0,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window
+      }));
+    } catch {}
+  }
+
+  // Unclamped zoom inside PDF / document scroller without clipping fixed top/bottom bars
+  function applyViewerZoom(cmd) {
+    const pdfBox = findDrivePdfScroller();
+    const pages = pdfBox ? pdfBox.querySelectorAll('.ndfHFb-c4YZDc-cYSp0e-tJHJj, .ndfHFb-c4YZDc-NziyQe-LgbsSe-OWXEXe-X9yZQ, img, canvas') : null;
+    if (pdfBox && pages && pages.length) {
+      const cur = Number(pdfBox.dataset.tlZoom || '1');
+      const next = cmd.op === 'reset'
+        ? 1
+        : cmd.op === 'set'
+        ? Math.min(3, Math.max(0.4, Number(cmd.v) || 1))
+        : Math.min(3, Math.max(0.4, cur + (cmd.op === 'out' ? -0.15 : 0.15)));
+      pdfBox.dataset.tlZoom = String(next);
+      pages.forEach((p) => {
+        p.style.transformOrigin = 'top center';
+        p.style.zoom = String(next);
+      });
+      return true;
+    }
+    return false;
+  }
+
   function editable(el) {
     return el && (el.isContentEditable || (el.tagName === 'TEXTAREA') || (el.tagName === 'INPUT' && !/^(password|checkbox|radio|file|submit|button)$/i.test(el.type)));
   }
@@ -266,14 +303,21 @@
     switch (c.c) {
       case 'slide':
         return stepSlideInCurrentFrame(c.op);
+      case 'zoom':
+        if (isTop) applyViewerZoom(c);
+        break;
       case 'draw':
         if (drawLayer) drawLayer.handle(c);
         break;
       case 'mouse':
         if (vmouse) vmouse.handle(c);
+        // Support 2-finger / drag-scroll if mouse message carries dx/dy or pan
+        if (isTop && (c.dx != null || c.dy != null || c.op === 'scroll' || c.op === 'pan')) {
+          pan2D(c.dx || 0, c.dy || 0);
+        }
         break;
       case 'scroll':
-        if (isTop) scroller().scrollBy({ top: (c.dy || 1) * innerHeight * 0.8, behavior: 'smooth' });
+        if (isTop) pan2D(c.dx || 0, c.dy != null ? c.dy : 1);
         break;
       case 'type':
         if (!typeText(c.text || '') && isTop) { addr += c.text || ''; addrNote(); }
@@ -316,7 +360,8 @@
 
   function follow(c) {
     if (c.op === 'scroll') {
-      const s = scroller(); s.scrollTo({ top: (c.frac || 0) * (s.scrollHeight - s.clientHeight), behavior: 'smooth' });
+      const s = bestScrollContainer(false);
+      s.scrollTo({ top: (c.frac || 0) * (s.scrollHeight - s.clientHeight), behavior: 'auto' });
     } else if (c.op === 'input') {
       let el = (c.id && document.getElementById(c.id)) || (c.name && document.getElementsByName(c.name)[0]);
       if (!el && c.idx != null) el = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].filter(editable)[c.idx];
