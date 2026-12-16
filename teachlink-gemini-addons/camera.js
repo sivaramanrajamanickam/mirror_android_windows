@@ -155,7 +155,8 @@ async function refreshDriveUi() {
 async function handleSelectedFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
-  let converted = 0, skipped = 0, errors = 0;
+  let converted = 0, existing = 0;
+  const errorMessages = [];
 
   for (const file of files) {
     $('#convStatus').textContent = `Processing ${file.name}…`;
@@ -170,16 +171,16 @@ async function handleSelectedFiles(fileList) {
       openTabAfter: files.length === 1
     });
     if (res && res.converted) converted++;
-    else if (res && res.skipped) skipped++;
+    else if (res && res.skipped) existing++;
     else {
-      errors++;
-      $('#convStatus').textContent = `Error on ${file.name}: ${res?.error || 'Unknown error'}`;
+      errorMessages.push(`${file.name}: ${res?.error || 'Unknown error'}`);
     }
   }
 
-  if (!errors) {
-    $('#convStatus').textContent = `Done: ${converted} converted, ${skipped} skipped (already on USB ledger).`;
-  }
+  const summary = `Done: ${converted} converted, ${existing} opened from USB ledger.`;
+  $('#convStatus').textContent = errorMessages.length
+    ? `${summary} Errors: ${errorMessages.join(' | ')}`
+    : summary;
   await refreshDriveUi();
 }
 
@@ -193,7 +194,7 @@ $('#dropZone').ondrop = (e) => {
   if (e.dataTransfer && e.dataTransfer.files) handleSelectedFiles(e.dataTransfer.files);
 };
 
-$('#bSaveDrive').onclick = async () => {
+async function saveDriveSettings() {
   await browser.runtime.sendMessage({
     t: 'drive-save-config',
     cfg: {
@@ -205,10 +206,12 @@ $('#bSaveDrive').onclick = async () => {
   });
   $('#convStatus').textContent = 'Google Drive settings saved.';
   await refreshDriveUi();
-};
+}
+
+$('#bSaveDrive').onclick = () => { saveDriveSettings().catch(() => {}); };
 
 $('#bAuthDrive').onclick = async () => {
-  await $('#bSaveDrive').onclick();
+  await saveDriveSettings();
   const res = await browser.runtime.sendMessage({ t: 'drive-auth' });
   $('#convStatus').textContent = res.ok ? 'Signed in to Google Drive.' : ('Sign-in failed: ' + res.error);
 };
