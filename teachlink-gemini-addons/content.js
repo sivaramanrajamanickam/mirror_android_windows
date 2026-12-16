@@ -1,5 +1,5 @@
 // TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (scroll, type, slides across ALL iframes via real DOM clicks, Google Drive PDFs, laser, Follow me) when the phone asks.
+// (scroll, type, slides across ALL iframes including /localpresent, Google Drive PDFs, laser, Follow me) when the phone asks.
 // Shows the REC badge in the top frame.
 'use strict';
 (() => {
@@ -27,6 +27,29 @@
       return Promise.resolve(act(m.cmd));
     }
   });
+
+  // ---------------------------------------------------------------- Key Injection with Legacy KeyCodes
+  const KEY_CODES = {
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+    PageUp: 33, PageDown: 34, ' ': 32, Space: 32, Enter: 13, Escape: 27, Backspace: 8
+  };
+
+  function key(k, target) {
+    const codeVal = k === ' ' ? 'Space' : k;
+    const kc = KEY_CODES[k] || (k && k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
+    const targets = [...new Set([target, document.activeElement, document.body, document, window].filter(Boolean))];
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      const ev = new KeyboardEvent(type, {
+        key: k, code: codeVal, keyCode: kc, which: kc,
+        bubbles: true, cancelable: true, composed: true, view: window
+      });
+      try { Object.defineProperty(ev, 'keyCode', { get: () => kc }); } catch {}
+      try { Object.defineProperty(ev, 'which', { get: () => kc }); } catch {}
+      for (const t of targets) {
+        try { t.dispatchEvent(ev); } catch {}
+      }
+    }
+  }
 
   // ---------------------------------------------------------------- Cross-Iframe Slide & Drive PDF DOM Control
   function isVisible(el) {
@@ -148,18 +171,27 @@
 
   function stepSlideInCurrentFrame(dir) {
     const isNext = (dir === 'next');
+
+    // Never handle slide stepping in the outer Google Slides /edit shell if /localpresent iframe is present
+    if (isTop && /docs\.google\.com\/presentation\/.*\/edit/i.test(location.href) &&
+        document.querySelector('iframe[src*="localpresent"]')) {
+      return { handled: false, reason: 'defer-to-localpresent', frameUrl: location.href };
+    }
+
+    const isLocalPresent = /\/localpresent|\/present|\/preview/i.test(location.href);
     const isDrivePdfFrame = /drive\.google\.com\/file\/.*\/preview/i.test(location.href) || !!findDrivePdfScroller();
-    const isSlidesFrame = /docs\.google\.com\/presentation|slides|present|embed/i.test(location.href) ||
+    const isSlidesFrame = isLocalPresent ||
+      /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
       !!document.querySelector('.punch-viewer-content, .punch-viewer-nav-next, .punch-viewer-nav-prev, .punch-viewer-svgpage');
 
-    // 1. Prefer clicking the explicit DOM navigation control button in this frame
+    // 1. Click explicit Google Slides viewer navigation button (.punch-viewer-nav-next / prev)
     const navBtn = findGoogleSlidesNavButton(isNext);
-    if (navBtn) {
+    if (navBtn && (isLocalPresent || !isTop || !/\/edit/i.test(location.href))) {
       dispatchRealDomClick(navBtn);
       return { handled: true, mode: 'dom-button', frameUrl: location.href };
     }
 
-    // 2. If in Google Drive PDF /preview, scroll the PDF container by ~85% of viewport height
+    // 2. Google Drive PDF /preview smooth page scroll
     if (isDrivePdfFrame) {
       const pdfBox = findDrivePdfScroller() || scroller();
       if (pdfBox && pdfBox.scrollHeight > pdfBox.clientHeight + 10) {
@@ -171,25 +203,21 @@
       }
     }
 
-    // 3. If this frame holds a presentation stage/canvas, click right side (next) or left side (prev)
+    // 3. Inside /localpresent or /present frame: focus stage + dispatch keyboard navigation + stage click
     const stage = findPresentationStage();
     if (stage && (isSlidesFrame || !isTop)) {
       const r = stage.getBoundingClientRect();
-      const cx = isNext ? (r.left + r.width * 0.78) : (r.left + r.width * 0.22);
-      const cy = r.top + r.height * 0.5;
-      const hit = document.elementFromPoint(cx, cy) || stage;
-
+      dispatchRealDomClick(stage, r.left + 12, r.top + 12);
+      key(isNext ? 'ArrowRight' : 'ArrowLeft', stage);
+      key(isNext ? 'PageDown' : 'PageUp', stage);
       if (isNext) {
-        dispatchRealDomClick(hit, cx, cy);
-      } else {
-        dispatchRealDomClick(stage, r.left + 8, r.top + 8);
-        key('ArrowLeft', stage);
-        key('PageUp', stage);
+        const cx = r.left + r.width * 0.78;
+        const cy = r.top + r.height * 0.5;
+        dispatchRealDomClick(document.elementFromPoint(cx, cy) || stage, cx, cy);
       }
-      return { handled: true, mode: 'dom-stage', frameUrl: location.href };
+      return { handled: true, mode: 'localpresent-step', frameUrl: location.href };
     }
 
-    // 4. Top-level fallback when no presentation stage exists in any iframe
     if (isTop) {
       key(isNext ? 'ArrowRight' : 'ArrowLeft');
       key(isNext ? 'PageDown' : 'PageUp');
@@ -215,13 +243,6 @@
   }
   function editable(el) {
     return el && (el.isContentEditable || (el.tagName === 'TEXTAREA') || (el.tagName === 'INPUT' && !/^(password|checkbox|radio|file|submit|button)$/i.test(el.type)));
-  }
-  function key(k, target) {
-    const t = target || document.activeElement || document.body;
-    if (!t) return;
-    const o = { key: k, code: k, bubbles: true, cancelable: true, composed: true };
-    t.dispatchEvent(new KeyboardEvent('keydown', o));
-    t.dispatchEvent(new KeyboardEvent('keyup', o));
   }
   function typeText(text) {
     const el = document.activeElement;
