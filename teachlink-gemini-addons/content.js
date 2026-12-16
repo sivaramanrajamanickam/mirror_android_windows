@@ -1,5 +1,5 @@
 // TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (continuous 2D scroll + sideways Excel/PDF pan, zoom without clipping, slide-by-slide control across /localpresent, laser, Follow me)
+// (controlled 2D scroll/pan, slide-by-slide control across /localpresent, optional transparent D-pad, laser, Follow me)
 // when the phone asks. Shows the REC badge in the top frame.
 'use strict';
 (() => {
@@ -37,7 +37,8 @@
   function key(k, target) {
     const codeVal = k === ' ' ? 'Space' : k;
     const kc = KEY_CODES[k] || (k && k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
-    const targets = [...new Set([target, document.activeElement, document.body, document, window].filter(Boolean))];
+    const el = target || document.activeElement || document.body || document;
+    if (!el) return;
     for (const type of ['keydown', 'keyup']) {
       const ev = new KeyboardEvent(type, {
         key: k, code: codeVal, keyCode: kc, which: kc,
@@ -45,9 +46,7 @@
       });
       try { Object.defineProperty(ev, 'keyCode', { get: () => kc }); } catch {}
       try { Object.defineProperty(ev, 'which', { get: () => kc }); } catch {}
-      for (const t of targets) {
-        try { t.dispatchEvent(ev); } catch {}
-      }
+      try { el.dispatchEvent(ev); } catch {}
     }
   }
 
@@ -60,40 +59,28 @@
     return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
   }
 
-  function dispatchRealDomClick(el, cx, cy) {
+  function dispatchRealDomClick(el) {
     if (!el) return false;
     if (typeof el.focus === 'function') {
       try { el.focus({ preventScroll: true }); } catch {}
     }
     const r = el.getBoundingClientRect();
-    const x = typeof cx === 'number' ? cx : (r.left + r.width / 2);
-    const y = typeof cy === 'number' ? cy : (r.top + r.height / 2);
-
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
     const common = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      clientX: x,
-      clientY: y,
-      screenX: x,
-      screenY: y,
-      button: 0,
-      buttons: 1
+      bubbles: true, cancelable: true, composed: true, view: window,
+      clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons: 1
     };
-
     if (window.PointerEvent) {
       el.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
     }
     el.dispatchEvent(new MouseEvent('mousedown', common));
-
     const upCommon = { ...common, buttons: 0 };
     if (window.PointerEvent) {
       el.dispatchEvent(new PointerEvent('pointerup', { ...upCommon, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
     }
     el.dispatchEvent(new MouseEvent('mouseup', upCommon));
     el.dispatchEvent(new MouseEvent('click', { ...upCommon, detail: 1 }));
-
     if (typeof el.click === 'function') {
       try { el.click(); } catch {}
     }
@@ -137,9 +124,13 @@
     return best;
   }
 
-  // Single-step slide navigation (never sends both ArrowRight and PageDown together)
+  let lastFrameStepTs = 0;
+
   function stepSlideInCurrentFrame(dir) {
-    const isNext = (dir === 'next');
+    const now = Date.now();
+    if (now - lastFrameStepTs < 240) {
+      return { handled: true, mode: 'debounced', frameUrl: location.href };
+    }
 
     // Never handle slide stepping in the outer Google Slides /edit shell if /localpresent iframe is present
     if (isTop && /docs\.google\.com\/presentation\/.*\/edit/i.test(location.href) &&
@@ -147,6 +138,7 @@
       return { handled: false, reason: 'defer-to-localpresent', frameUrl: location.href };
     }
 
+    const isNext = (dir === 'next');
     const isLocalPresent = /\/localpresent|\/present|\/preview/i.test(location.href);
     const isSlidesFrame = isLocalPresent ||
       /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
@@ -156,6 +148,8 @@
       return { handled: false, frameUrl: location.href };
     }
 
+    lastFrameStepTs = now;
+
     // 1. Prefer Google Slides' explicit Next/Previous slide button
     const navBtn = findGoogleSlidesNavButton(isNext);
     if (navBtn) {
@@ -163,7 +157,7 @@
       return { handled: true, mode: 'dom-button', frameUrl: location.href };
     }
 
-    // 2. Otherwise focus stage and send ONE ArrowRight / ArrowLeft key step (avoids double/jump stepping)
+    // 2. Otherwise focus stage and send ONE ArrowRight / ArrowLeft key step
     const stage = findPresentationStage();
     if (stage && typeof stage.focus === 'function') {
       try { stage.focus({ preventScroll: true }); } catch {}
@@ -172,7 +166,7 @@
     return { handled: true, mode: 'single-arrow', frameUrl: location.href };
   }
 
-  // ---------------------------------------------------------------- Continuous 2D Scroll & Sideways Pan (PDF + Excel/Sheets)
+  // ---------------------------------------------------------------- Controlled 2D Scroll & Sideways Pan
   function findDrivePdfScroller() {
     return document.querySelector('.ndfHFb-c4YZDc-cYSp0e-DARUcf, .ndfHFb-c4YZDc-s2gQvd') || null;
   }
@@ -225,15 +219,16 @@
     return se;
   }
 
-  // Continuous smooth 2D scroll + sideways pan without eating top/bottom space
   function pan2D(dx = 0, dy = 0) {
     const numDx = Number(dx) || 0;
     const numDy = Number(dy) || 0;
+    if (!numDx && !numDy) return;
+
     const target = bestScrollContainer(Math.abs(numDx) > Math.abs(numDy));
     if (!target) return;
 
-    const stepX = Math.abs(numDx) <= 5 ? numDx * Math.max(120, innerWidth * 0.35) : numDx;
-    const stepY = Math.abs(numDy) <= 5 ? numDy * Math.max(120, innerHeight * 0.28) : numDy;
+    const stepX = Math.abs(numDx) <= 5 ? numDx * Math.max(90, innerWidth * 0.25) : numDx;
+    const stepY = Math.abs(numDy) <= 5 ? numDy * Math.max(90, innerHeight * 0.22) : numDy;
 
     if (target === document.scrollingElement || target === document.documentElement || target === document.body) {
       window.scrollBy({ left: stepX, top: stepY, behavior: 'auto' });
@@ -257,7 +252,6 @@
     } catch {}
   }
 
-  // Unclamped zoom inside PDF / document scroller without clipping fixed top/bottom bars
   function applyViewerZoom(cmd) {
     const pdfBox = findDrivePdfScroller();
     const pages = pdfBox ? pdfBox.querySelectorAll('.ndfHFb-c4YZDc-cYSp0e-tJHJj, .ndfHFb-c4YZDc-NziyQe-LgbsSe-OWXEXe-X9yZQ, img, canvas') : null;
@@ -276,6 +270,90 @@
       return true;
     }
     return false;
+  }
+
+  // ---------------------------------------------------------------- Optional Transparent On-Screen Console D-Pad
+  let dpadHost = null;
+  let dpadVisible = false;
+
+  function setDpadVisible(force) {
+    if (!isTop) return;
+    dpadVisible = typeof force === 'boolean' ? force : !dpadVisible;
+    if (!dpadVisible) {
+      if (dpadHost) dpadHost.remove();
+      dpadHost = null;
+      return;
+    }
+    if (dpadHost) return;
+
+    dpadHost = document.createElement('div');
+    dpadHost.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
+    const sh = dpadHost.attachShadow({ mode: 'closed' });
+    sh.innerHTML = `
+      <style>
+        .pad {
+          position: fixed;
+          right: 22px;
+          bottom: 22px;
+          display: grid;
+          grid-template-columns: 44px 44px 44px;
+          grid-template-rows: 44px 44px 44px;
+          gap: 6px;
+          pointer-events: none;
+        }
+        button {
+          pointer-events: auto;
+          border: 1px solid rgba(255,255,255,0.28);
+          background: rgba(15, 23, 42, 0.34);
+          color: rgba(255,255,255,0.88);
+          backdrop-filter: blur(4px);
+          border-radius: 12px;
+          font: 700 18px/1 system-ui, sans-serif;
+          cursor: pointer;
+          user-select: none;
+        }
+        button:active { background: rgba(99, 102, 241, 0.72); }
+        .empty { pointer-events: none; }
+        .close {
+          position: fixed;
+          right: 22px;
+          bottom: 166px;
+          width: 44px;
+          height: 28px;
+          font-size: 12px;
+          border-radius: 8px;
+        }
+      </style>
+      <button class="close" title="Hide D-Pad">✕</button>
+      <div class="pad">
+        <span class="empty"></span>
+        <button data-dir="up" title="Scroll Up">▲</button>
+        <span class="empty"></span>
+        <button data-dir="left" title="Left / Prev">◀</button>
+        <button data-dir="hide" title="Toggle D-Pad">●</button>
+        <button data-dir="right" title="Right / Next">▶</button>
+        <span class="empty"></span>
+        <button data-dir="down" title="Scroll Down">▼</button>
+        <span class="empty"></span>
+      </div>
+    `;
+
+    sh.querySelector('.close').addEventListener('click', () => setDpadVisible(false));
+    sh.querySelectorAll('button[data-dir]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const d = btn.dataset.dir;
+        const isSlides = /docs\.google\.com\/presentation|slides|present/i.test(location.href) ||
+          !!document.querySelector('iframe[src*="localpresent"], .punch-viewer-content');
+        if (d === 'up') pan2D(0, -1);
+        else if (d === 'down') pan2D(0, 1);
+        else if (d === 'left') isSlides ? browser.runtime.sendMessage({ t: 'from-viewer', msg: { t: 'cmd', cmd: { c: 'slide', op: 'prev' } } }) : pan2D(-1, 0);
+        else if (d === 'right') isSlides ? browser.runtime.sendMessage({ t: 'from-viewer', msg: { t: 'cmd', cmd: { c: 'slide', op: 'next' } } }) : pan2D(1, 0);
+        else if (d === 'hide') setDpadVisible(false);
+      });
+    });
+
+    document.documentElement.append(dpadHost);
   }
 
   function editable(el) {
@@ -303,6 +381,9 @@
     switch (c.c) {
       case 'slide':
         return stepSlideInCurrentFrame(c.op);
+      case 'dpad':
+        if (isTop) setDpadVisible(typeof c.on === 'boolean' ? c.on : undefined);
+        break;
       case 'zoom':
         if (isTop) applyViewerZoom(c);
         break;
@@ -310,11 +391,8 @@
         if (drawLayer) drawLayer.handle(c);
         break;
       case 'mouse':
+        // Cursor movement only — never scroll on cursor movement
         if (vmouse) vmouse.handle(c);
-        // Support 2-finger / drag-scroll if mouse message carries dx/dy or pan
-        if (isTop && (c.dx != null || c.dy != null || c.op === 'scroll' || c.op === 'pan')) {
-          pan2D(c.dx || 0, c.dy || 0);
-        }
         break;
       case 'scroll':
         if (isTop) pan2D(c.dx || 0, c.dy != null ? c.dy : 1);
