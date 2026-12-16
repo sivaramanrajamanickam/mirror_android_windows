@@ -1,4 +1,4 @@
-name: Sign Firefox Extension
+name: signer_for_firefox_gemini
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  sign:
+  sign-teachlink-gemini:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -24,8 +24,8 @@ jobs:
           if [ -z "$VERSION" ]; then
             VERSION="1.0.${{ github.run_number }}"
           fi
-          jq --arg v "$VERSION" '.version = $v' firefox-addon/manifest.json > m.json
-          mv m.json firefox-addon/manifest.json
+          jq --arg v "$VERSION" '.version = $v' teachlink-gemini-addons/manifest.json > m.json
+          mv m.json teachlink-gemini-addons/manifest.json
           echo "Signing version: $VERSION"
 
       - name: Sign extension with web-ext
@@ -33,15 +33,15 @@ jobs:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          mkdir -p dist/signed
+          mkdir -p tmp-signed-xpi
           npx --yes web-ext@latest sign \
-            --source-dir firefox-addon \
-            --artifacts-dir dist/signed \
+            --source-dir teachlink-gemini-addons \
+            --artifacts-dir tmp-signed-xpi \
             --channel unlisted
 
       - name: Upload signed XPI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: signed-firefox-extension
-          path: dist/signed/*.xpi
+          name: signed-teachlink-gemini-xpi
+          path: tmp-signed-xpi/*.xpi
           if-no-files-found: error
