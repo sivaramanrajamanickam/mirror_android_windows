@@ -1,5 +1,6 @@
 // TeachLink Firefox add-on: carries out phone commands in real tabs,
-// controls presentations across all frames, and auto-converts Office files to Google Docs/Sheets/Slides
+// controls presentations across all frames, routes PDFs to Google Drive /preview for full remote control,
+// and auto-converts Office files to Google Docs/Sheets/Slides
 // with persistent deduplication ledger stored in profile + synced to USB Downloads folder.
 'use strict';
 const VERSION = browser.runtime.getManifest().version;
@@ -74,12 +75,26 @@ const EXT_TO_GOOGLE = {
   '.ods':  { targetMime: 'application/vnd.google-apps.spreadsheet',  sourceMime: 'application/vnd.oasis.opendocument.spreadsheet', label: 'Google Sheets' },
   '.ppt':  { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.ms-powerpoint', label: 'Google Slides' },
   '.pptx': { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', label: 'Google Slides' },
-  '.odp':  { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.oasis.opendocument.presentation', label: 'Google Slides' }
+  '.odp':  { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.oasis.opendocument.presentation', label: 'Google Slides' },
+  // Keep native PDF layout and open in Google Drive /preview so Firefox's privileged pdf.js doesn't block remote control
+  '.pdf':  { targetMime: 'application/pdf',                          sourceMime: 'application/pdf', label: 'Google Drive PDF' }
 };
 
 const LEDGER_STORAGE_KEY = 'tlConversionLedger';
 const DRIVE_CFG_KEY = 'tlDriveConfig';
 let ledgerSyncDownloadId = null;
+
+function buildControllableGoogleUrl(created, targetMime) {
+  const id = created && created.id;
+  if (!id) return (created && created.webViewLink) || '';
+  if (targetMime === 'application/vnd.google-apps.presentation') {
+    return `https://docs.google.com/presentation/d/${id}/present`;
+  }
+  if (targetMime === 'application/pdf') {
+    return `https://drive.google.com/file/d/${id}/preview`;
+  }
+  return created.webViewLink || `https://docs.google.com/open?id=${id}`;
+}
 
 async function getDriveConfig() {
   const { [DRIVE_CFG_KEY]: cfg = {} } = await browser.storage.local.get(DRIVE_CFG_KEY);
@@ -176,10 +191,18 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
     return { skipped: true, reason: 'unsupported_extension', fileName };
   }
 
+  const cfg = await getDriveConfig();
+  const shouldOpen = openTabAfter !== null ? openTabAfter : cfg.openAfterConvert;
+
   const ledger = await getLedger();
   if (fingerprint && ledger.byFingerprint[fingerprint]) {
     const prev = ledger.byFingerprint[fingerprint];
-    toast(`Skipped duplicate: “${fileName}” already converted to ${prev.label}.`, 'ok');
+    const openUrl = buildControllableGoogleUrl({ id: prev.id, webViewLink: prev.webViewLink }, prev.targetMime);
+    toast(`Opened existing ${prev.label}: “${fileName}”.`, 'ok');
+    if (shouldOpen && openUrl) {
+      const nt = await browser.tabs.create({ url: openUrl, active: true });
+      allowedTabs.add(nt.id);
+    }
     return { skipped: true, reason: 'already_converted_fingerprint', record: prev };
   }
 
@@ -190,18 +213,22 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
       ledger.byFingerprint[fingerprint] = prev;
       await saveLedger(ledger);
     }
-    toast(`Skipped duplicate: “${fileName}” already converted to ${prev.label}.`, 'ok');
+    const openUrl = buildControllableGoogleUrl({ id: prev.id, webViewLink: prev.webViewLink }, prev.targetMime);
+    toast(`Opened existing ${prev.label}: “${fileName}”.`, 'ok');
+    if (shouldOpen && openUrl) {
+      const nt = await browser.tabs.create({ url: openUrl, active: true });
+      allowedTabs.add(nt.id);
+    }
     return { skipped: true, reason: 'already_converted_hash', record: prev };
   }
 
-  const cfg = await getDriveConfig();
   const token = await getGoogleAccessToken(interactiveAuth);
 
   // Google Drive API v3 multipart upload:
-  // Setting metadata.mimeType to application/vnd.google-apps.* forces server-side conversion
-  // into Google Docs, Google Sheets, or Google Slides regardless of Drive web UI checkbox settings.
+  // Setting metadata.mimeType to application/vnd.google-apps.* converts Office files;
+  // keeping application/pdf preserves PDF formatting for Google Drive /preview.
   const metadata = {
-    name: baseNameNoExt(fileName),
+    name: ext === '.pdf' ? fileName : baseNameNoExt(fileName),
     mimeType: spec.targetMime
   };
   if (cfg.folderId) metadata.parents = [cfg.folderId];
@@ -230,19 +257,23 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
   });
 
   if (!resp.ok) {
+    if (resp.status === 401) await setDriveConfig({ accessToken: '', tokenExpiresAt: 0 });
     const errText = await resp.text();
     throw new Error(`Drive API (${resp.status}): ${errText.slice(0, 180)}`);
   }
 
   const created = await resp.json();
+  const effectiveMime = created.mimeType || spec.targetMime;
+  const controllableUrl = buildControllableGoogleUrl(created, effectiveMime);
+
   const record = {
     id: created.id,
     name: created.name,
     originalName: fileName,
     ext,
-    targetMime: created.mimeType || spec.targetMime,
+    targetMime: effectiveMime,
     label: spec.label,
-    webViewLink: created.webViewLink || `https://docs.google.com/open?id=${created.id}`,
+    webViewLink: controllableUrl,
     sha256: hash,
     fingerprint: fingerprint || null,
     convertedAt: new Date().toISOString()
@@ -252,18 +283,17 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
   if (fingerprint) ledger.byFingerprint[fingerprint] = record;
   await saveLedger(ledger);
 
-  toast(`Converted “${fileName}” → ${spec.label}`, 'ok');
+  toast(`Opened “${fileName}” → ${spec.label}`, 'ok');
   pcEvent({ kind: 'drive-converted', record });
 
-  const shouldOpen = openTabAfter !== null ? openTabAfter : cfg.openAfterConvert;
-  if (shouldOpen && record.webViewLink) {
-    const nt = await browser.tabs.create({ url: record.webViewLink, active: true });
+  if (shouldOpen && controllableUrl) {
+    const nt = await browser.tabs.create({ url: controllableUrl, active: true });
     allowedTabs.add(nt.id);
   }
   return { converted: true, record };
 }
 
-// Auto-convert downloaded Office files (.doc, .docx, .xls, .xlsx, .ppt, .pptx) when completed
+// Auto-convert downloaded Office & PDF files when completed
 browser.downloads.onChanged.addListener(async (delta) => {
   if (!delta.state || delta.state.current !== 'complete') return;
   if (delta.id === ledgerSyncDownloadId) { ledgerSyncDownloadId = null; return; }
@@ -282,7 +312,13 @@ browser.downloads.onChanged.addListener(async (delta) => {
   const fingerprint = `${cleanName}::${item.fileSize || 0}`;
   const ledger = await getLedger();
   if (ledger.byFingerprint[fingerprint]) {
-    toast(`Already converted “${cleanName}” — skipping re-upload.`, 'ok');
+    const prev = ledger.byFingerprint[fingerprint];
+    const openUrl = buildControllableGoogleUrl({ id: prev.id, webViewLink: prev.webViewLink }, prev.targetMime);
+    if (cfg.openAfterConvert && openUrl) {
+      const nt = await browser.tabs.create({ url: openUrl, active: true });
+      allowedTabs.add(nt.id);
+    }
+    toast(`Opened existing ${prev.label}: “${cleanName}”.`, 'ok');
     return;
   }
 
@@ -297,8 +333,8 @@ browser.downloads.onChanged.addListener(async (delta) => {
   }
 });
 
-// ------------------------------------------------------------------ Slide Navigation Across All Iframes
-async function dispatchSlideToAllFrames(tabId, op) {
+// ------------------------------------------------------------------ Slide & Document Navigation Across All Iframes
+async function dispatchToAllFrames(tabId, payload) {
   let frames = [];
   try {
     frames = await browser.webNavigation.getAllFrames({ tabId });
@@ -307,20 +343,20 @@ async function dispatchSlideToAllFrames(tabId, op) {
   }
 
   if (!frames || !frames.length) {
-    await browser.tabs.sendMessage(tabId, { cmd: { c: 'slide', op } }).catch(() => {});
+    await browser.tabs.sendMessage(tabId, payload).catch(() => {});
     return;
   }
 
-  // Prioritize Google Slides / presentation frames first, then all remaining iframes
+  // Prioritize Google Slides / Drive preview / presentation frames first, then all remaining iframes
   const sorted = [...frames].sort((a, b) => {
-    const score = (u) => (/docs\.google\.com\/presentation|slides|present|embed/i.test(u || '') ? 0 : 1);
+    const score = (u) => (/docs\.google\.com\/presentation|drive\.google\.com\/file|slides|present|preview|embed/i.test(u || '') ? 0 : 1);
     return score(a.url) - score(b.url);
   });
 
   let handledAny = false;
   for (const fr of sorted) {
     try {
-      const res = await browser.tabs.sendMessage(tabId, { cmd: { c: 'slide', op } }, { frameId: fr.frameId });
+      const res = await browser.tabs.sendMessage(tabId, payload, { frameId: fr.frameId });
       if (res && res.handled) {
         handledAny = true;
         break;
@@ -329,8 +365,12 @@ async function dispatchSlideToAllFrames(tabId, op) {
   }
 
   if (!handledAny) {
-    await browser.tabs.sendMessage(tabId, { cmd: { c: 'slide', op } }).catch(() => {});
+    await browser.tabs.sendMessage(tabId, payload).catch(() => {});
   }
+}
+
+async function dispatchSlideToAllFrames(tabId, op) {
+  return dispatchToAllFrames(tabId, { cmd: { c: 'slide', op } });
 }
 
 // ------------------------------------------------------------------ Runtime Messaging
@@ -442,7 +482,13 @@ async function handle(msg) {
         await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));
         break;
       }
-      case 'scroll': case 'type': case 'click': case 'find': case 'laser': case 'mouse': case 'draw': {
+      case 'scroll': {
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        await dispatchToAllFrames(t.id, { cmd: c });
+        break;
+      }
+      case 'type': case 'click': case 'find': case 'laser': case 'mouse': case 'draw': {
         const t = await activeTab(); if (!t) break;
         if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
         await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));
