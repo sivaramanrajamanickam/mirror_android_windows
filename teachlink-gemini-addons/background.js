@@ -1,0 +1,572 @@
+// TeachLink Firefox add-on: carries out phone commands in real tabs,
+// controls presentations across all frames, and auto-converts Office files to Google Docs/Sheets/Slides
+// with persistent deduplication ledger stored in profile + synced to USB Downloads folder.
+'use strict';
+const VERSION = browser.runtime.getManifest().version;
+let viewerTab = null;   // the TeachLink page
+let followTab = null;   // tab that copies what you do in GeckoBrowser ("Follow me")
+let cameraTab = null;
+
+// Class lock: tabs the teacher opened (from the phone) stay; any other new tab or window is closed.
+const lock = { browsers: true, tabs: false };
+const allowedTabs = new Set();
+function allowed(id) { return id === viewerTab || id === cameraTab || id === followTab || allowedTabs.has(id); }
+
+browser.tabs.onCreated.addListener((t) => {
+  if (!lock.tabs || allowed(t.id)) return;
+  setTimeout(() => {
+    if (!allowed(t.id)) {
+      browser.tabs.remove(t.id).then(() => toast('Class lock: a new tab was closed.', 'bad')).catch(() => {});
+    }
+  }, 300);
+});
+
+async function setLock(c) {
+  if (typeof c.tabs === 'boolean') {
+    lock.tabs = c.tabs;
+    if (c.tabs) for (const t of await browser.tabs.query({})) allowedTabs.add(t.id);
+  }
+  if (typeof c.browsers === 'boolean') {
+    try {
+      const r = await fetch(`http://127.0.0.1:8770/lock?browsers=${c.browsers ? 1 : 0}`, {
+        method: 'POST',
+        headers: { 'X-TeachLink': '1' }
+      });
+      const j = await r.json();
+      lock.browsers = !!j.browsers;
+      if (c.browsers) {
+        toast(j.closed ? `Class lock on: closed ${j.closed} other browser window(s).` : 'Class lock on: other browsers will be closed.', 'ok');
+      }
+    } catch {
+      lock.browsers = false;
+      toast('Class lock needs TeachLink started with START_TEACHLINK on this PC (PowerShell was blocked here).', 'bad');
+    }
+  }
+  pcEvent({ kind: 'lock', browsers: lock.browsers, tabs: lock.tabs });
+}
+
+function toUrl(text) {
+  const t = (text || '').trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(t)) return 'https://' + t;
+  return 'https://www.google.com/search?q=' + encodeURIComponent(t);
+}
+function toViewer(msg) { if (viewerTab != null) browser.tabs.sendMessage(viewerTab, { to: 'viewer', msg }).catch(() => {}); }
+function toast(msg, kind) { toViewer({ t: 'toast', msg, kind }); }
+function pcEvent(ev) { toViewer({ t: 'pc-event', ev }); }
+
+async function activeTab() {
+  const win = viewerTab != null ? (await browser.tabs.get(viewerTab).catch(() => null))?.windowId : undefined;
+  const [t] = await browser.tabs.query(win != null ? { active: true, windowId: win } : { active: true, currentWindow: true });
+  return t;
+}
+
+// ------------------------------------------------------------------ Google Counterpart Auto-Conversion & USB Ledger
+const EXT_TO_GOOGLE = {
+  '.doc':  { targetMime: 'application/vnd.google-apps.document',     sourceMime: 'application/msword', label: 'Google Docs' },
+  '.docx': { targetMime: 'application/vnd.google-apps.document',     sourceMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: 'Google Docs' },
+  '.odt':  { targetMime: 'application/vnd.google-apps.document',     sourceMime: 'application/vnd.oasis.opendocument.text', label: 'Google Docs' },
+  '.rtf':  { targetMime: 'application/vnd.google-apps.document',     sourceMime: 'application/rtf', label: 'Google Docs' },
+  '.txt':  { targetMime: 'application/vnd.google-apps.document',     sourceMime: 'text/plain', label: 'Google Docs' },
+  '.xls':  { targetMime: 'application/vnd.google-apps.spreadsheet',  sourceMime: 'application/vnd.ms-excel', label: 'Google Sheets' },
+  '.xlsx': { targetMime: 'application/vnd.google-apps.spreadsheet',  sourceMime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: 'Google Sheets' },
+  '.csv':  { targetMime: 'application/vnd.google-apps.spreadsheet',  sourceMime: 'text/csv', label: 'Google Sheets' },
+  '.ods':  { targetMime: 'application/vnd.google-apps.spreadsheet',  sourceMime: 'application/vnd.oasis.opendocument.spreadsheet', label: 'Google Sheets' },
+  '.ppt':  { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.ms-powerpoint', label: 'Google Slides' },
+  '.pptx': { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', label: 'Google Slides' },
+  '.odp':  { targetMime: 'application/vnd.google-apps.presentation', sourceMime: 'application/vnd.oasis.opendocument.presentation', label: 'Google Slides' }
+};
+
+const LEDGER_STORAGE_KEY = 'tlConversionLedger';
+const DRIVE_CFG_KEY = 'tlDriveConfig';
+let ledgerSyncDownloadId = null;
+
+async function getDriveConfig() {
+  const { [DRIVE_CFG_KEY]: cfg = {} } = await browser.storage.local.get(DRIVE_CFG_KEY);
+  return {
+    autoConvert: cfg.autoConvert !== false,
+    clientId: cfg.clientId || '',
+    accessToken: cfg.accessToken || '',
+    tokenExpiresAt: cfg.tokenExpiresAt || 0,
+    folderId: cfg.folderId || '',
+    openAfterConvert: cfg.openAfterConvert !== false
+  };
+}
+
+async function setDriveConfig(patch) {
+  const cur = await getDriveConfig();
+  const next = { ...cur, ...patch };
+  await browser.storage.local.set({ [DRIVE_CFG_KEY]: next });
+  return next;
+}
+
+async function getLedger() {
+  const { [LEDGER_STORAGE_KEY]: ledger = { byHash: {}, byFingerprint: {} } } = await browser.storage.local.get(LEDGER_STORAGE_KEY);
+  ledger.byHash = ledger.byHash || {};
+  ledger.byFingerprint = ledger.byFingerprint || {};
+  return ledger;
+}
+
+async function saveLedger(ledger) {
+  await browser.storage.local.set({ [LEDGER_STORAGE_KEY]: ledger });
+  // Export a physical JSON ledger file directly into the USB Downloads folder (TeachLink\Downloads\TeachLink\converted-ledger.json)
+  // so it persists inside the USB drive alongside your files.
+  try {
+    const jsonText = JSON.stringify(ledger, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const id = await browser.downloads.download({
+      url,
+      filename: 'TeachLink/converted-ledger.json',
+      conflictAction: 'overwrite',
+      saveAs: false
+    });
+    ledgerSyncDownloadId = id;
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch { /* ignore if download folder unavailable */ }
+}
+
+async function sha256Buffer(arrayBuffer) {
+  const digest = await crypto.subtle.digest('SHA-256', arrayBuffer);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fileExtension(name) {
+  const m = /\.([a-z0-9]+)$/i.exec((name || '').trim());
+  return m ? '.' + m[1].toLowerCase() : '';
+}
+
+function baseNameNoExt(name) {
+  return (name || 'Untitled').replace(/\.[^.]+$/, '');
+}
+
+async function getGoogleAccessToken(interactive = false) {
+  const cfg = await getDriveConfig();
+  if (cfg.accessToken && Date.now() < cfg.tokenExpiresAt - 60000) {
+    return cfg.accessToken;
+  }
+  if (!cfg.clientId) {
+    throw new Error('Set your Google OAuth Client ID in TeachLink camera/converter panel first.');
+  }
+  const redirectUri = browser.identity.getRedirectURL();
+  const scopes = ['https://www.googleapis.com/auth/drive.file'];
+  const authUrl =
+    'https://accounts.google.com/o/oauth2/v2/auth' +
+    `?client_id=${encodeURIComponent(cfg.clientId)}` +
+    `&response_type=token` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&scope=${encodeURIComponent(scopes.join(' '))}` +
+    `&include_granted_scopes=true` +
+    (interactive ? '&prompt=consent' : '');
+
+  const redirected = await browser.identity.launchWebAuthFlow({ interactive, url: authUrl });
+  const hash = new URL(redirected).hash.replace(/^#/, '');
+  const params = new URLSearchParams(hash);
+  const token = params.get('access_token');
+  const expiresIn = Number(params.get('expires_in') || 3600);
+  if (!token) throw new Error('Google sign-in did not return an access token.');
+  await setDriveConfig({ accessToken: token, tokenExpiresAt: Date.now() + expiresIn * 1000 });
+  return token;
+}
+
+async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, interactiveAuth = false, openTabAfter = null }) {
+  const ext = fileExtension(fileName);
+  const spec = EXT_TO_GOOGLE[ext];
+  if (!spec) {
+    return { skipped: true, reason: 'unsupported_extension', fileName };
+  }
+
+  const ledger = await getLedger();
+  if (fingerprint && ledger.byFingerprint[fingerprint]) {
+    const prev = ledger.byFingerprint[fingerprint];
+    toast(`Skipped duplicate: “${fileName}” already converted to ${prev.label}.`, 'ok');
+    return { skipped: true, reason: 'already_converted_fingerprint', record: prev };
+  }
+
+  const hash = await sha256Buffer(arrayBuffer);
+  if (ledger.byHash[hash]) {
+    const prev = ledger.byHash[hash];
+    if (fingerprint) {
+      ledger.byFingerprint[fingerprint] = prev;
+      await saveLedger(ledger);
+    }
+    toast(`Skipped duplicate: “${fileName}” already converted to ${prev.label}.`, 'ok');
+    return { skipped: true, reason: 'already_converted_hash', record: prev };
+  }
+
+  const cfg = await getDriveConfig();
+  const token = await getGoogleAccessToken(interactiveAuth);
+
+  // Google Drive API v3 multipart upload:
+  // Setting metadata.mimeType to application/vnd.google-apps.* forces server-side conversion
+  // into Google Docs, Google Sheets, or Google Slides regardless of Drive web UI checkbox settings.
+  const metadata = {
+    name: baseNameNoExt(fileName),
+    mimeType: spec.targetMime
+  };
+  if (cfg.folderId) metadata.parents = [cfg.folderId];
+
+  const boundary = '-------TeachLinkBoundary' + Math.random().toString(36).slice(2);
+  const metaPart =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${spec.sourceMime}\r\n\r\n`;
+  const endPart = `\r\n--${boundary}--`;
+
+  const encoder = new TextEncoder();
+  const bodyBlob = new Blob([encoder.encode(metaPart), arrayBuffer, encoder.encode(endPart)], {
+    type: `multipart/related; boundary=${boundary}`
+  });
+
+  const resp = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`
+    },
+    body: bodyBlob
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Drive API (${resp.status}): ${errText.slice(0, 180)}`);
+  }
+
+  const created = await resp.json();
+  const record = {
+    id: created.id,
+    name: created.name,
+    originalName: fileName,
+    ext,
+    targetMime: created.mimeType || spec.targetMime,
+    label: spec.label,
+    webViewLink: created.webViewLink || `https://docs.google.com/open?id=${created.id}`,
+    sha256: hash,
+    fingerprint: fingerprint || null,
+    convertedAt: new Date().toISOString()
+  };
+
+  ledger.byHash[hash] = record;
+  if (fingerprint) ledger.byFingerprint[fingerprint] = record;
+  await saveLedger(ledger);
+
+  toast(`Converted “${fileName}” → ${spec.label}`, 'ok');
+  pcEvent({ kind: 'drive-converted', record });
+
+  const shouldOpen = openTabAfter !== null ? openTabAfter : cfg.openAfterConvert;
+  if (shouldOpen && record.webViewLink) {
+    const nt = await browser.tabs.create({ url: record.webViewLink, active: true });
+    allowedTabs.add(nt.id);
+  }
+  return { converted: true, record };
+}
+
+// Auto-convert downloaded Office files (.doc, .docx, .xls, .xlsx, .ppt, .pptx) when completed
+browser.downloads.onChanged.addListener(async (delta) => {
+  if (!delta.state || delta.state.current !== 'complete') return;
+  if (delta.id === ledgerSyncDownloadId) { ledgerSyncDownloadId = null; return; }
+
+  const cfg = await getDriveConfig();
+  if (!cfg.autoConvert) return;
+
+  const [item] = await browser.downloads.search({ id: delta.id });
+  if (!item || !item.filename) return;
+  if (/TeachLink[\\/](Recordings|converted-ledger\.json)/i.test(item.filename)) return;
+
+  const cleanName = item.filename.split(/[\\/]/).pop();
+  const ext = fileExtension(cleanName);
+  if (!EXT_TO_GOOGLE[ext]) return;
+
+  const fingerprint = `${cleanName}::${item.fileSize || 0}`;
+  const ledger = await getLedger();
+  if (ledger.byFingerprint[fingerprint]) {
+    toast(`Already converted “${cleanName}” — skipping re-upload.`, 'ok');
+    return;
+  }
+
+  try {
+    const fileUrl = 'file:///' + item.filename.replace(/\\/g, '/');
+    const res = await fetch(fileUrl);
+    if (!res.ok) throw new Error('Cannot read local file directly');
+    const buf = await res.arrayBuffer();
+    await uploadAndConvertToGoogle({ fileName: cleanName, arrayBuffer: buf, fingerprint, interactiveAuth: false });
+  } catch (e) {
+    pcEvent({ kind: 'drive-convert-pending', fileName: cleanName, reason: e.message });
+  }
+});
+
+// ------------------------------------------------------------------ Slide Navigation Across All Iframes
+async function dispatchSlideToAllFrames(tabId, op) {
+  let frames = [];
+  try {
+    frames = await browser.webNavigation.getAllFrames({ tabId });
+  } catch {
+    frames = [];
+  }
+
+  if (!frames || !frames.length) {
+    await browser.tabs.sendMessage(tabId, { cmd: { c: 'slide', op } }).catch(() => {});
+    return;
+  }
+
+  // Prioritize Google Slides / presentation frames first, then all remaining iframes
+  const sorted = [...frames].sort((a, b) => {
+    const score = (u) => (/docs\.google\.com\/presentation|slides|present|embed/i.test(u || '') ? 0 : 1);
+    return score(a.url) - score(b.url);
+  });
+
+  let handledAny = false;
+  for (const fr of sorted) {
+    try {
+      const res = await browser.tabs.sendMessage(tabId, { cmd: { c: 'slide', op } }, { frameId: fr.frameId });
+      if (res && res.handled) {
+        handledAny = true;
+        break;
+      }
+    } catch { /* frame has no listener or restricted URL */ }
+  }
+
+  if (!handledAny) {
+    await browser.tabs.sendMessage(tabId, { cmd: { c: 'slide', op } }).catch(() => {});
+  }
+}
+
+// ------------------------------------------------------------------ Runtime Messaging
+browser.runtime.onMessage.addListener((m, sender) => {
+  if (m.t === 'viewer-hello') { viewerTab = sender.tab.id; return Promise.resolve({ version: VERSION }); }
+  if (m.t === 'from-viewer') { if (sender.tab) viewerTab = sender.tab.id; handle(m.msg); return; }
+  if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) {
+    browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }).then((t) => allowedTabs.add(t.id));
+    return;
+  }
+  if (m.t === 'nav' && sender.tab && ['back', 'forward', 'reload'].includes(m.op)) { tabOp(m.op); return; }
+  if (m.t === 'go' && sender.tab && m.text) { browser.tabs.update(sender.tab.id, { url: toUrl(m.text) }); return; }
+  if (m.t === 'camera-state') { pcEvent({ kind: 'camera', ...m.state }); return; }
+  if (m.t === 'camera-front' && sender.tab) { return browser.tabs.update(sender.tab.id, { active: true }).then(() => true); }
+  if (m.t === 'camera-ready-return') { if (m.returnTo != null) browser.tabs.update(m.returnTo, { active: true }).catch(() => {}); return; }
+
+  // Google Drive Converter & USB Ledger UI/Panel actions
+  if (m.t === 'drive-get-state') {
+    return Promise.all([getDriveConfig(), getLedger()]).then(([cfg, ledger]) => ({
+      cfg: { ...cfg, accessToken: cfg.accessToken ? '***' : '' },
+      redirectUri: browser.identity.getRedirectURL(),
+      records: Object.values(ledger.byHash).sort((a, b) => (b.convertedAt || '').localeCompare(a.convertedAt || ''))
+    }));
+  }
+  if (m.t === 'drive-save-config') {
+    return setDriveConfig(m.cfg || {}).then((cfg) => ({ ok: true, cfg }));
+  }
+  if (m.t === 'drive-auth') {
+    return getGoogleAccessToken(true).then(() => ({ ok: true })).catch((e) => ({ ok: false, error: e.message }));
+  }
+  if (m.t === 'drive-convert-blob') {
+    const buf = m.buffer instanceof ArrayBuffer ? m.buffer : new Uint8Array(m.bytes || []).buffer;
+    const fp = m.fingerprint || `${m.fileName}::${buf.byteLength}`;
+    return uploadAndConvertToGoogle({
+      fileName: m.fileName,
+      arrayBuffer: buf,
+      fingerprint: fp,
+      interactiveAuth: !!m.interactiveAuth,
+      openTabAfter: m.openTabAfter
+    }).catch((e) => ({ ok: false, error: e.message }));
+  }
+  if (m.t === 'drive-import-ledger') {
+    return (async () => {
+      const incoming = typeof m.json === 'string' ? JSON.parse(m.json) : m.json;
+      const cur = await getLedger();
+      Object.assign(cur.byHash, incoming.byHash || {});
+      Object.assign(cur.byFingerprint, incoming.byFingerprint || {});
+      await saveLedger(cur);
+      return { ok: true, count: Object.keys(cur.byHash).length };
+    })();
+  }
+  if (m.t === 'drive-clear-ledger') {
+    return saveLedger({ byHash: {}, byFingerprint: {} }).then(() => ({ ok: true }));
+  }
+});
+
+browser.tabs.onRemoved.addListener((id) => {
+  allowedTabs.delete(id);
+  if (id === viewerTab) viewerTab = null;
+  if (id === followTab) followTab = null;
+  if (id === cameraTab) { cameraTab = null; browser.storage.local.set({ rec: { video: false, photos: false } }); }
+});
+
+async function handle(msg) {
+  if (msg.t !== 'cmd') return;
+  const c = msg.cmd;
+  try {
+    switch (c.c) {
+      case 'open': {
+        const win = viewerTab != null ? (await browser.tabs.get(viewerTab)).windowId : undefined;
+        const nt = await browser.tabs.create({ url: c.url, active: true, windowId: win }); allowedTabs.add(nt.id);
+        break;
+      }
+      case 'tab': await tabOp(c.op); break;
+      case 'go': {
+        const t = await activeTab();
+        if (!t || t.id === viewerTab) {
+          const nt = await browser.tabs.create({ url: toUrl(c.text), active: true }); allowedTabs.add(nt.id);
+        } else {
+          await browser.tabs.update(t.id, { url: toUrl(c.text) });
+        }
+        break;
+      }
+      case 'zoom': {
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        const z = await browser.tabs.getZoom(t.id);
+        await browser.tabs.setZoom(t.id, c.op === 'reset' ? 1 : c.op === 'set' ? Math.min(3, Math.max(0.3, c.v)) : Math.min(3, Math.max(0.3, z + (c.op === 'out' ? -0.1 : 0.1))));
+        break;
+      }
+      case 'media': {
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        if (c.op === 'next' || c.op === 'prev') {
+          await dispatchSlideToAllFrames(t.id, c.op);
+        } else {
+          await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control.', 'bad'));
+        }
+        break;
+      }
+      case 'key': {
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        if (['ArrowRight', 'PageDown', 'Space', ' '].includes(c.key)) {
+          await dispatchSlideToAllFrames(t.id, 'next');
+        } else if (['ArrowLeft', 'PageUp'].includes(c.key)) {
+          await dispatchSlideToAllFrames(t.id, 'prev');
+        }
+        await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));
+        break;
+      }
+      case 'scroll': case 'type': case 'click': case 'find': case 'laser': case 'mouse': case 'draw': {
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        await browser.tabs.sendMessage(t.id, { cmd: c }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));
+        break;
+      }
+      case 'follow': await follow(c); break;
+      case 'import': await importData(c); break;
+      case 'camera': await camera(c); break;
+      case 'lock': await setLock(c); break;
+    }
+  } catch (e) { toast('Firefox: ' + e.message, 'bad'); }
+}
+
+async function tabOp(op) {
+  const t = await activeTab(); if (!t) return;
+  switch (op) {
+    case 'back': if (t.id !== viewerTab) await browser.tabs.goBack(t.id); break;
+    case 'forward': if (t.id !== viewerTab) await browser.tabs.goForward(t.id); break;
+    case 'reload': if (t.id !== viewerTab) await browser.tabs.reload(t.id); break;
+    case 'close': if (t.id !== viewerTab && t.id !== cameraTab) await browser.tabs.remove(t.id); break;
+    case 'home': if (viewerTab != null) await browser.tabs.update(viewerTab, { active: true }); break;
+    case 'next': case 'prev': {
+      const tabs = (await browser.tabs.query({ windowId: t.windowId })).filter((x) => !x.pinned || x.id === viewerTab).sort((a, b) => a.index - b.index);
+      const i = tabs.findIndex((x) => x.id === t.id);
+      const n = tabs[(i + (op === 'next' ? 1 : -1) + tabs.length) % tabs.length];
+      if (n) await browser.tabs.update(n.id, { active: true });
+      break;
+    }
+    case 'fullscreen': {
+      const w = await browser.windows.get(t.windowId);
+      await browser.windows.update(w.id, { state: w.state === 'fullscreen' ? 'maximized' : 'fullscreen' });
+      break;
+    }
+  }
+}
+
+async function follow(c) {
+  if (c.op === 'url') {
+    if (followTab != null) await browser.tabs.update(followTab, { url: c.url, active: true }).catch(async () => { followTab = null; });
+    if (followTab == null) {
+      const win = viewerTab != null ? (await browser.tabs.get(viewerTab)).windowId : undefined;
+      followTab = (await browser.tabs.create({ url: c.url, active: true, windowId: win })).id;
+    }
+    return;
+  }
+  if (followTab == null) return;
+  if (c.op === 'zoom') { await browser.tabs.setZoom(followTab, Math.min(3, Math.max(0.3, c.v || 1))); return; }
+  await browser.tabs.sendMessage(followTab, { cmd: c }).catch(() => {});
+}
+
+// ------------------------------------------------------------------ browser data from GeckoBrowser
+async function importData(c) {
+  if (c.kind === 'bookmarks') {
+    const doc = new DOMParser().parseFromString(c.text, 'text/html');
+    const root = await browser.bookmarks.create({ title: `From GeckoBrowser (${new Date().toLocaleDateString()})` });
+    let n = 0;
+    async function walk(dl, parentId) {
+      for (const dt of dl.children) {
+        if (dt.tagName !== 'DT') continue;
+        const a = dt.querySelector(':scope > a'); const h3 = dt.querySelector(':scope > h3');
+        if (a && /^https?:/i.test(a.href)) { await browser.bookmarks.create({ parentId, title: a.textContent || a.href, url: a.href }); n++; }
+        else if (h3) {
+          const f = await browser.bookmarks.create({ parentId, title: h3.textContent || 'Folder' });
+          const sub = dt.querySelector(':scope > dl') || dt.nextElementSibling;
+          if (sub && sub.tagName === 'DL') await walk(sub, f.id);
+        }
+      }
+    }
+    const top = doc.querySelector('dl'); if (top) await walk(top, root.id);
+    toast(`Added ${n} bookmarks to “${root.title}”`, 'ok');
+    pcEvent({ kind: 'import', what: 'bookmarks', count: n });
+  } else if (c.kind === 'history') {
+    let data; try { data = JSON.parse(c.text); } catch { toast('That history file is damaged', 'bad'); return; }
+    const items = [];
+    (function find(o) {
+      if (Array.isArray(o)) o.forEach(find);
+      else if (o && typeof o === 'object') {
+        if (typeof o.url === 'string' && /^https?:/i.test(o.url)) items.push(o);
+        Object.values(o).forEach((v) => typeof v === 'object' && find(v));
+      }
+    })(data);
+    let n = 0;
+    for (const it of items.slice(0, 5000)) {
+      const when = Number(it.visitedAt || it.lastVisit || it.time || it.addedAt) || Date.now();
+      await browser.history.addUrl({ url: it.url, title: it.title || undefined, visitTime: when }).then(() => n++).catch(() => {});
+    }
+    toast(`Added ${n} pages to Firefox history`, 'ok');
+    pcEvent({ kind: 'import', what: 'history', count: n });
+  }
+}
+
+// ------------------------------------------------------------------ class camera
+async function camera(c) {
+  if (['list', 'delete', 'delete-all'].includes(c.op)) { await files(c); return; }
+  if ((c.op === 'off' || c.op === 'live-off') && (cameraTab == null || !(await browser.tabs.get(cameraTab).catch(() => null)))) {
+    pcEvent({ kind: 'camera', recording: false, photos: false, live: false, on: false }); return;
+  }
+  const prev = await activeTab();
+  if (cameraTab != null && !(await browser.tabs.get(cameraTab).catch(() => null))) cameraTab = null;
+  if (cameraTab == null) {
+    cameraTab = (await browser.tabs.create({ url: browser.runtime.getURL('camera.html#tab'), pinned: true, active: true })).id;
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  const msg = { camera: c, returnTo: prev && prev.id !== cameraTab ? prev.id : viewerTab };
+  for (let i = 0; i < 8; i++) {
+    try { await browser.tabs.sendMessage(cameraTab, msg); return; } catch { await new Promise((r) => setTimeout(r, 400)); }
+  }
+  toast('The camera page didn’t start. Click the TeachLink camera button in Firefox’s toolbar.', 'bad');
+}
+
+async function recordings() {
+  const items = await browser.downloads.search({ filenameRegex: 'TeachLink.Recordings', exists: true, orderBy: ['-startTime'], limit: 500 });
+  return items.filter((d) => d.state === 'complete').map((d) => ({ id: String(d.id), name: d.filename.split(/[\\/]/).slice(-2).join('/'), size: d.fileSize }));
+}
+
+async function files(c) {
+  if (c.op === 'delete' && c.file) { await browser.downloads.removeFile(+c.file).catch(() => {}); await browser.downloads.erase({ id: +c.file }); }
+  if (c.op === 'delete-all') for (const f of await recordings()) { await browser.downloads.removeFile(+f.id).catch(() => {}); await browser.downloads.erase({ id: +f.id }); }
+  const { rec } = await browser.storage.local.get('rec');
+  pcEvent({ kind: 'camera', recording: !!(rec && rec.video), photos: !!(rec && rec.photos), interval: rec && rec.interval, files: await recordings() });
+}
+
+// Toolbar button: open the class camera & Drive converter page.
+browser.browserAction.onClicked.addListener(async () => {
+  if (cameraTab != null) { await browser.tabs.update(cameraTab, { active: true }).catch(() => (cameraTab = null)); if (cameraTab != null) return; }
+  cameraTab = (await browser.tabs.create({ url: browser.runtime.getURL('camera.html#tab'), pinned: true, active: true })).id;
+});

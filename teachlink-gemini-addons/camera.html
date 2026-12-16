@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TeachLink class camera & Drive converter</title>
+<link rel="icon" href="icon.svg">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0f0e1a; color: #eef0ff; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 22px; display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px; }
+  h1 { margin: 0 0 4px; font-size: 24px; } h2 { margin: 0 0 8px; font-size: 18px; }
+  .muted { color: #a5a8c8; } .small { font-size: 12.5px; }
+  .card { background: #1b1930; border-radius: 20px; padding: 18px; margin-bottom: 18px; }
+  video { width: 100%; border-radius: 14px; background: #000; aspect-ratio: 16/9; object-fit: cover; }
+  .state { display: flex; align-items: center; gap: 10px; font-weight: 700; margin: 10px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: #4b5563; }
+  .dot.on { background: #ef4444; box-shadow: 0 0 12px 3px #ef4444aa; animation: k 1s steps(1) infinite; }
+  @keyframes k { 50% { opacity: .2; } }
+  button { border: 0; border-radius: 12px; padding: 10px 14px; font: inherit; font-weight: 600; cursor: pointer; background: #24213f; color: #fff; width: 100%; margin: 4px 0; }
+  button.rec { background: #e11d48; } button.primary { background: #6366f1; } button.ok { background: #059669; }
+  select, input[type="text"] { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 10px; background: #24213f; color: #fff; border: 1px solid #353160; font: inherit; margin: 4px 0 8px; }
+  label.row { display: flex; gap: 8px; align-items: center; margin: 6px 0; cursor: pointer; }
+  .first { background: #3730a3; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  body.live video#preview { position: fixed; inset: 0; width: 100vw; height: 100vh; aspect-ratio: auto; object-fit: contain; border-radius: 0; z-index: 10; }
+  #liveClose { display: none; position: fixed; top: 16px; right: 16px; width: auto; z-index: 11; background: #000a; }
+  body.live #liveClose { display: block; }
+  ul { padding: 0; list-style: none; max-height: 210px; overflow: auto; margin: 6px 0; }
+  li { font-size: 13px; padding: 5px 0; color: #c7c9e6; border-bottom: 1px solid #262344; }
+  li a { color: #93c5fd; text-decoration: none; }
+  .drop { border: 2px dashed #4f46e5; border-radius: 14px; padding: 16px; text-align: center; background: #151328; margin: 8px 0; cursor: pointer; }
+  .drop.over { background: #252152; border-color: #818cf8; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; background: #121024; padding: 6px 8px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="card">
+      <h1>Class camera</h1>
+      <p class="muted">Uses this PC’s webcam. While it’s on, every screen shows a blinking <b style="color:#f87171">● REC</b> badge. Files are saved on the USB in <b>Downloads/TeachLink/Recordings</b>.</p>
+      <div id="first" class="first">First time on this PC: when Firefox asks, choose <b>Allow</b> and tick <b>Remember this decision</b>.</div>
+      <video id="preview" autoplay muted playsinline></video>
+      <div class="state"><span id="dot" class="dot"></span><span id="stateText">Camera off</span></div>
+      <p id="err" style="color:#fda4af"></p>
+    </div>
+
+    <div class="card">
+      <h2>Google Docs / Sheets / Slides Auto-Converter</h2>
+      <p class="muted small">Converts <b>.doc, .docx, .xls, .xlsx, .ppt, .pptx</b> into native Google Docs, Sheets, and Slides—and tracks every converted file hash on the USB ledger (<b>Downloads/TeachLink/converted-ledger.json</b>) so duplicates are never uploaded twice.</p>
+
+      <div id="dropZone" class="drop">
+        <b>Drop USB Office files here or click to select</b><br>
+        <span class="small muted">Supports Word, Excel, PowerPoint, CSV, ODT, ODS, ODP</span>
+        <input type="file" id="filePicker" multiple accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.csv,.txt" style="display:none">
+      </div>
+      <p id="convStatus" class="small" style="color:#a7f3d0"></p>
+
+      <details>
+        <summary style="cursor:pointer;color:#c7d2fe;margin:6px 0">Google Drive OAuth Setup & USB Ledger Sync</summary>
+        <div style="margin-top:8px">
+          <label class="small muted">Google OAuth Web Client ID:</label>
+          <input type="text" id="clientId" placeholder="1234567890-xxxx.apps.googleusercontent.com">
+          <label class="small muted">Target Google Drive Folder ID (optional):</label>
+          <input type="text" id="folderId" placeholder="Leave blank for My Drive root">
+          <div class="small muted">Add this Redirect URI in Google Cloud Console:</div>
+          <div id="redirectUri" class="mono"></div>
+          <label class="row"><input type="checkbox" id="autoConvert" checked> Auto-convert downloaded Office files</label>
+          <label class="row"><input type="checkbox" id="openAfterConvert" checked> Open converted Google Doc/Sheet/Slide in a tab</label>
+          <button id="bSaveDrive" class="primary">Save Drive Settings</button>
+          <button id="bAuthDrive" class="ok">Sign in to Google Drive</button>
+          <hr style="border-color:#2a2845">
+          <div class="small muted">Restore USB ledger from <b>TeachLink/converted-ledger.json</b> on another PC:</div>
+          <input type="file" id="ledgerPicker" accept=".json" style="margin-top:6px">
+          <button id="bClearLedger">Clear Conversion Ledger</button>
+        </div>
+      </details>
+
+      <hr style="border-color:#2a2845">
+      <b>Converted Files on USB Ledger</b> <span id="convCount" class="muted"></span>
+      <ul id="convList"></ul>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <button id="bLive" class="primary">🎥 Show camera live on screen</button>
+      <button id="bOff">⏻ Turn camera off</button>
+      <hr style="border-color:#2a2845">
+      <button id="bVideo" class="rec">● Record video</button>
+      <label class="row"><input type="checkbox" id="withSound" checked> Record sound too</label>
+      <button id="bSnap">📷 Take a photo now</button>
+      <hr style="border-color:#2a2845">
+      <b>Timed photos</b>
+      <select id="interval">
+        <option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option>
+        <option value="60" selected>Every minute</option><option value="120">Every 2 minutes</option>
+        <option value="300">Every 5 minutes</option><option value="600">Every 10 minutes</option>
+      </select>
+      <button id="bPhotos" class="primary">Start timed photos</button>
+      <hr style="border-color:#2a2845">
+      <b>Saved recordings on the USB</b> <span id="count" class="muted"></span>
+      <ul id="list"></ul>
+      <button id="bRefresh">Refresh list</button>
+    </div>
+  </div>
+</div>
+<button id="liveClose">✕ Close live view</button>
+<script src="camera.js"></script>
+</body>
+</html>
