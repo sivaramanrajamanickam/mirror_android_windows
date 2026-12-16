@@ -1,5 +1,6 @@
 // TeachLink Firefox add-on: carries out phone commands in real tabs,
-// controls presentations across all frames, routes PDFs to Google Drive /preview for full remote control,
+// controls presentations across all frames (prioritizing /localpresent),
+// routes PDFs to Google Drive /preview for full remote control,
 // and auto-converts Office files to Google Docs/Sheets/Slides
 // with persistent deduplication ledger stored in profile + synced to USB Downloads folder.
 'use strict';
@@ -56,10 +57,26 @@ function toViewer(msg) { if (viewerTab != null) browser.tabs.sendMessage(viewerT
 function toast(msg, kind) { toViewer({ t: 'toast', msg, kind }); }
 function pcEvent(ev) { toViewer({ t: 'pc-event', ev }); }
 
+async function getPreferredWindowId() {
+  if (viewerTab != null) {
+    const vt = await browser.tabs.get(viewerTab).catch(() => null);
+    if (vt && vt.windowId != null) return vt.windowId;
+  }
+  const [cur] = await browser.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  return cur ? cur.windowId : undefined;
+}
+
 async function activeTab() {
-  const win = viewerTab != null ? (await browser.tabs.get(viewerTab).catch(() => null))?.windowId : undefined;
+  const win = await getPreferredWindowId();
   const [t] = await browser.tabs.query(win != null ? { active: true, windowId: win } : { active: true, currentWindow: true });
   return t;
+}
+
+async function openFastTab(url, windowId) {
+  const win = windowId != null ? windowId : await getPreferredWindowId();
+  const nt = await browser.tabs.create({ url, active: true, ...(win != null ? { windowId: win } : {}) });
+  allowedTabs.add(nt.id);
+  return nt;
 }
 
 // ------------------------------------------------------------------ Google Counterpart Auto-Conversion & USB Ledger
@@ -83,6 +100,7 @@ const EXT_TO_GOOGLE = {
 const LEDGER_STORAGE_KEY = 'tlConversionLedger';
 const DRIVE_CFG_KEY = 'tlDriveConfig';
 let ledgerSyncDownloadId = null;
+let ledgerSyncTimer = 0;
 
 function buildControllableGoogleUrl(created, targetMime) {
   const id = created && created.id;
@@ -122,23 +140,28 @@ async function getLedger() {
   return ledger;
 }
 
-async function saveLedger(ledger) {
+async function saveLedger(ledger, syncToDisk = true) {
   await browser.storage.local.set({ [LEDGER_STORAGE_KEY]: ledger });
-  // Export a physical JSON ledger file directly into the USB Downloads folder (TeachLink\Downloads\TeachLink\converted-ledger.json)
-  // so it persists inside the USB drive alongside your files.
-  try {
-    const jsonText = JSON.stringify(ledger, null, 2);
-    const blob = new Blob([jsonText], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const id = await browser.downloads.download({
-      url,
-      filename: 'TeachLink/converted-ledger.json',
-      conflictAction: 'overwrite',
-      saveAs: false
-    });
-    ledgerSyncDownloadId = id;
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-  } catch { /* ignore if download folder unavailable */ }
+  if (!syncToDisk) return;
+
+  // Debounce disk ledger export slightly so rapid batch conversions don't trigger repeated download dialogs/events
+  clearTimeout(ledgerSyncTimer);
+  ledgerSyncTimer = setTimeout(async () => {
+    try {
+      const latest = await getLedger();
+      const jsonText = JSON.stringify(latest, null, 2);
+      const blob = new Blob([jsonText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const id = await browser.downloads.download({
+        url,
+        filename: 'TeachLink/converted-ledger.json',
+        conflictAction: 'overwrite',
+        saveAs: false
+      });
+      ledgerSyncDownloadId = id;
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch { /* ignore if download folder unavailable */ }
+  }, 600);
 }
 
 async function sha256Buffer(arrayBuffer) {
@@ -194,39 +217,32 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
   const cfg = await getDriveConfig();
   const shouldOpen = openTabAfter !== null ? openTabAfter : cfg.openAfterConvert;
 
+  // Fast path 1: Instant open by fingerprint without waiting on OAuth or network upload
   const ledger = await getLedger();
   if (fingerprint && ledger.byFingerprint[fingerprint]) {
     const prev = ledger.byFingerprint[fingerprint];
     const openUrl = buildControllableGoogleUrl({ id: prev.id, webViewLink: prev.webViewLink }, prev.targetMime);
+    if (shouldOpen && openUrl) await openFastTab(openUrl);
     toast(`Opened existing ${prev.label}: “${fileName}”.`, 'ok');
-    if (shouldOpen && openUrl) {
-      const nt = await browser.tabs.create({ url: openUrl, active: true });
-      allowedTabs.add(nt.id);
-    }
     return { skipped: true, reason: 'already_converted_fingerprint', record: prev };
   }
 
+  // Fast path 2: Instant open by SHA-256 hash before calling OAuth/Drive upload
   const hash = await sha256Buffer(arrayBuffer);
   if (ledger.byHash[hash]) {
     const prev = ledger.byHash[hash];
     if (fingerprint) {
       ledger.byFingerprint[fingerprint] = prev;
-      await saveLedger(ledger);
+      await saveLedger(ledger, false);
     }
     const openUrl = buildControllableGoogleUrl({ id: prev.id, webViewLink: prev.webViewLink }, prev.targetMime);
+    if (shouldOpen && openUrl) await openFastTab(openUrl);
     toast(`Opened existing ${prev.label}: “${fileName}”.`, 'ok');
-    if (shouldOpen && openUrl) {
-      const nt = await browser.tabs.create({ url: openUrl, active: true });
-      allowedTabs.add(nt.id);
-    }
     return { skipped: true, reason: 'already_converted_hash', record: prev };
   }
 
   const token = await getGoogleAccessToken(interactiveAuth);
 
-  // Google Drive API v3 multipart upload:
-  // Setting metadata.mimeType to application/vnd.google-apps.* converts Office files;
-  // keeping application/pdf preserves PDF formatting for Google Drive /preview.
   const metadata = {
     name: ext === '.pdf' ? fileName : baseNameNoExt(fileName),
     mimeType: spec.targetMime
@@ -266,6 +282,11 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
   const effectiveMime = created.mimeType || spec.targetMime;
   const controllableUrl = buildControllableGoogleUrl(created, effectiveMime);
 
+  // Open the new tab immediately before waiting on slow disk ledger write
+  if (shouldOpen && controllableUrl) {
+    await openFastTab(controllableUrl);
+  }
+
   const record = {
     id: created.id,
     name: created.name,
@@ -281,15 +302,11 @@ async function uploadAndConvertToGoogle({ fileName, arrayBuffer, fingerprint, in
 
   ledger.byHash[hash] = record;
   if (fingerprint) ledger.byFingerprint[fingerprint] = record;
-  await saveLedger(ledger);
+  await saveLedger(ledger, true);
 
   toast(`Opened “${fileName}” → ${spec.label}`, 'ok');
   pcEvent({ kind: 'drive-converted', record });
 
-  if (shouldOpen && controllableUrl) {
-    const nt = await browser.tabs.create({ url: controllableUrl, active: true });
-    allowedTabs.add(nt.id);
-  }
   return { converted: true, record };
 }
 
@@ -314,10 +331,7 @@ browser.downloads.onChanged.addListener(async (delta) => {
   if (ledger.byFingerprint[fingerprint]) {
     const prev = ledger.byFingerprint[fingerprint];
     const openUrl = buildControllableGoogleUrl({ id: prev.id, webViewLink: prev.webViewLink }, prev.targetMime);
-    if (cfg.openAfterConvert && openUrl) {
-      const nt = await browser.tabs.create({ url: openUrl, active: true });
-      allowedTabs.add(nt.id);
-    }
+    if (cfg.openAfterConvert && openUrl) await openFastTab(openUrl);
     toast(`Opened existing ${prev.label}: “${cleanName}”.`, 'ok');
     return;
   }
@@ -347,25 +361,27 @@ async function dispatchToAllFrames(tabId, payload) {
     return;
   }
 
-  // Prioritize Google Slides / Drive preview / presentation frames first, then all remaining iframes
-  const sorted = [...frames].sort((a, b) => {
-    const score = (u) => (/docs\.google\.com\/presentation|drive\.google\.com\/file|slides|present|preview|embed/i.test(u || '') ? 0 : 1);
-    return score(a.url) - score(b.url);
-  });
+  // Prioritize Google Slides /localpresent iframe FIRST, then /present or /preview, then outer shell
+  const score = (u = '') => {
+    if (/\/localpresent/i.test(u)) return 0;
+    if (/\/present|\/preview|drive\.google\.com\/file/i.test(u)) return 1;
+    if (/docs\.google\.com\/presentation/i.test(u)) return 2;
+    return 3;
+  };
 
-  let handledAny = false;
+  const hasLocalPresent = frames.some((f) => /\/localpresent/i.test(f.url || ''));
+  const sorted = [...frames].sort((a, b) => score(a.url) - score(b.url));
+
   for (const fr of sorted) {
+    if (fr.frameId === 0 && /\/edit/i.test(fr.url || '') && hasLocalPresent) {
+      continue;
+    }
     try {
       const res = await browser.tabs.sendMessage(tabId, payload, { frameId: fr.frameId });
       if (res && res.handled) {
-        handledAny = true;
         break;
       }
     } catch { /* frame has no listener or restricted URL */ }
-  }
-
-  if (!handledAny) {
-    await browser.tabs.sendMessage(tabId, payload).catch(() => {});
   }
 }
 
@@ -378,7 +394,7 @@ browser.runtime.onMessage.addListener((m, sender) => {
   if (m.t === 'viewer-hello') { viewerTab = sender.tab.id; return Promise.resolve({ version: VERSION }); }
   if (m.t === 'from-viewer') { if (sender.tab) viewerTab = sender.tab.id; handle(m.msg); return; }
   if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) {
-    browser.tabs.create({ url: m.url, active: true, windowId: sender.tab ? sender.tab.windowId : undefined }).then((t) => allowedTabs.add(t.id));
+    openFastTab(m.url, sender.tab ? sender.tab.windowId : undefined);
     return;
   }
   if (m.t === 'nav' && sender.tab && ['back', 'forward', 'reload'].includes(m.op)) { tabOp(m.op); return; }
@@ -418,12 +434,12 @@ browser.runtime.onMessage.addListener((m, sender) => {
       const cur = await getLedger();
       Object.assign(cur.byHash, incoming.byHash || {});
       Object.assign(cur.byFingerprint, incoming.byFingerprint || {});
-      await saveLedger(cur);
+      await saveLedger(cur, false);
       return { ok: true, count: Object.keys(cur.byHash).length };
     })();
   }
   if (m.t === 'drive-clear-ledger') {
-    return saveLedger({ byHash: {}, byFingerprint: {} }).then(() => ({ ok: true }));
+    return saveLedger({ byHash: {}, byFingerprint: {} }, false).then(() => ({ ok: true }));
   }
 });
 
@@ -440,15 +456,14 @@ async function handle(msg) {
   try {
     switch (c.c) {
       case 'open': {
-        const win = viewerTab != null ? (await browser.tabs.get(viewerTab)).windowId : undefined;
-        const nt = await browser.tabs.create({ url: c.url, active: true, windowId: win }); allowedTabs.add(nt.id);
+        await openFastTab(c.url);
         break;
       }
       case 'tab': await tabOp(c.op); break;
       case 'go': {
         const t = await activeTab();
         if (!t || t.id === viewerTab) {
-          const nt = await browser.tabs.create({ url: toUrl(c.text), active: true }); allowedTabs.add(nt.id);
+          await openFastTab(toUrl(c.text));
         } else {
           await browser.tabs.update(t.id, { url: toUrl(c.text) });
         }
@@ -529,8 +544,8 @@ async function follow(c) {
   if (c.op === 'url') {
     if (followTab != null) await browser.tabs.update(followTab, { url: c.url, active: true }).catch(async () => { followTab = null; });
     if (followTab == null) {
-      const win = viewerTab != null ? (await browser.tabs.get(viewerTab)).windowId : undefined;
-      followTab = (await browser.tabs.create({ url: c.url, active: true, windowId: win })).id;
+      const nt = await openFastTab(c.url);
+      followTab = nt.id;
     }
     return;
   }
