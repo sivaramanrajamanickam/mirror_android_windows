@@ -5,6 +5,11 @@ on:
     branches: ["main", "claude/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign the Firefox add-on with Mozilla (uses AMO quota)"
+        type: boolean
+        default: false
 
 concurrency:
   group: build-${{ github.ref }}
@@ -71,8 +76,9 @@ jobs:
           (cd teachlink-gemini-addons && zip -qr ../dist/teachlink.xpi .)
       # Testing stage: the USB kit uses the UNSIGNED add-on (the USB's Firefox allows it).
       # Set the repository variable SIGN_XPI to "true" to sign with Mozilla again.
-      - name: Sign the add-on with Mozilla (only if SIGN_XPI is "true" and AMO keys are set)
-        if: env.AMO_JWT_ISSUER != '' && vars.SIGN_XPI == 'true'
+      # Or run this workflow by hand with "sign" ticked.
+      - name: Sign the add-on with Mozilla (SIGN_XPI is "true" or "sign" ticked, and AMO keys are set)
+        if: env.AMO_JWT_ISSUER != '' && (vars.SIGN_XPI == 'true' || inputs.sign)
         continue-on-error: true
         run: |
           npx --yes web-ext@8 sign --source-dir teachlink-gemini-addons --artifacts-dir dist/signed --channel unlisted \
