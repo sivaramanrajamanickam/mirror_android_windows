@@ -1,7 +1,7 @@
-// TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (smooth 2D scroll/pan across PDFs, spreadsheets & pages, reliable all-frame slide control
+// TeachLink content script: bridges the TeachLink page, and acts across all frames
+// (2D scroll/pan & zoom across PDFs, spreadsheets & pages, reliable all-frame slide control
 // across /present, /localpresent & embedded presentation iframes via DOM click/pointer dispatch,
-// optional transparent D-pad, laser, Follow me). Shows the REC badge in the top frame.
+// optional transparent D-pad, laser, Follow me + diagnostic telemetry). Shows REC badge in top frame.
 'use strict';
 (() => {
   if (window.__teachLinkContentLoaded) return;
@@ -244,7 +244,6 @@
       return { handled: true, mode: 'debounced', frameUrl: location.href };
     }
 
-    // In the top /edit shell, defer to any /present or /localpresent iframe first
     if (isTop && /docs\.google\.com\/presentation\/.*\/edit/i.test(hrefLower) &&
         document.querySelector('iframe[src*="localpresent"], iframe[src*="present"]')) {
       try {
@@ -285,11 +284,16 @@
   function findDrivePdfScroller() {
     const els = document.querySelectorAll('.ndfHFb-c4YZDc-cYSp0e-DARUcf, .ndfHFb-c4YZDc-s2gQvd');
     for (const el of els) {
-      if (isVisible(el) && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)) {
-        return el;
-      }
+      if (isVisible(el)) return el;
     }
-    return els[0] || null;
+    return null;
+  }
+
+  function isSpreadsheetPage() {
+    return (
+      /docs\.google\.com\/spreadsheets|excel\.office\.com|onedrive\.live\.com.*sheet|\/sheet/i.test(hrefLower) ||
+      !!document.querySelector('.grid-scrollable-wrapper, .waffle-grid-container, [role="grid"], [aria-label*="spreadsheet" i], [aria-label*="sheet" i]')
+    );
   }
 
   function findSheetScrollers() {
@@ -326,7 +330,6 @@
       }
     }
 
-    // Fallback for any wide/tall scrollable container on Excel Online / Sheets / web tables
     if (!horiz || !vert) {
       for (const el of document.querySelectorAll('div, section, main, article')) {
         if (!isVisible(el) || el.closest('#tl-dpad-host')) continue;
@@ -350,9 +353,7 @@
 
   function bestScrollContainer(wantHorizontal = false) {
     const pdfBox = findDrivePdfScroller();
-    if (pdfBox && (pdfBox.scrollHeight > pdfBox.clientHeight + 2 || pdfBox.scrollWidth > pdfBox.clientWidth + 2)) {
-      return pdfBox;
-    }
+    if (pdfBox) return pdfBox;
 
     const { horiz, vert } = findSheetScrollers();
     if (wantHorizontal && horiz) return horiz;
@@ -382,21 +383,50 @@
     return bestScore > 0 ? best : se;
   }
 
-  function computeSmoothStep(delta, axisSize) {
+  function computeSmoothStep(delta, axisSize, isSheet) {
     if (!delta) return 0;
     const absD = Math.abs(delta);
-    // Normalized/fractional deltas (e.g., -1..1 or touchpad fractions) get smooth, non-jumpy steps
-    if (absD <= 1.5) {
-      return delta * Math.max(48, Math.min(140, axisSize * 0.12));
+    if (isSheet) {
+      if (absD <= 1.5) return delta * Math.max(36, Math.min(95, axisSize * 0.08));
+      if (absD <= 5) return delta * Math.max(48, Math.min(125, axisSize * 0.11));
+      return delta * 0.6;
     }
-    if (absD <= 5) {
-      return delta * Math.max(64, Math.min(180, axisSize * 0.16));
-    }
-    // Larger pixel deltas are damped slightly so quick flicks don't overshoot
-    return delta * 0.75;
+    if (absD <= 1.5) return delta * Math.max(45, Math.min(120, axisSize * 0.1));
+    if (absD <= 5) return delta * Math.max(60, Math.min(160, axisSize * 0.14));
+    return delta * 0.7;
   }
 
-  function applyScrollToTarget(target, stepX, stepY) {
+  function sendWheelAndKeys(target, stepX, stepY, isSheet) {
+    const docRoot = document.scrollingElement || document.documentElement || document.body;
+    const r = target && typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
+    const px = r ? Math.max(r.left + 12, Math.min(r.right - 12, r.left + r.width * 0.5)) : (innerWidth * 0.5);
+    const py = r ? Math.max(r.top + 12, Math.min(r.bottom - 12, r.top + r.height * 0.5)) : (innerHeight * 0.5);
+    const wheelTarget = (target && target !== docRoot) ? target : (document.elementFromPoint(px, py) || docRoot);
+
+    try {
+      wheelTarget.dispatchEvent(new WheelEvent('wheel', {
+        deltaX: stepX,
+        deltaY: stepY,
+        deltaMode: 0,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        clientX: px,
+        clientY: py
+      }));
+    } catch {}
+
+    if (isSheet && Math.abs(stepX) >= 12) {
+      const steps = Math.min(4, Math.max(1, Math.round(Math.abs(stepX) / 60)));
+      const dirKey = stepX > 0 ? 'ArrowRight' : 'ArrowLeft';
+      for (let i = 0; i < steps; i++) {
+        key(dirKey, wheelTarget);
+      }
+    }
+  }
+
+  function applyScrollToTarget(target, stepX, stepY, isSheet = false) {
     const docRoot = document.scrollingElement || document.documentElement || document.body;
     const isRoot = !target || target === docRoot || target === document.documentElement || target === document.body;
 
@@ -408,98 +438,134 @@
         window.scrollBy({ left: stepX, top: stepY, behavior: 'auto' });
       }
     } else {
+      const prevLeft = target.scrollLeft;
+      const prevTop = target.scrollTop;
       if (stepX) {
-        target.scrollLeft = Math.max(0, Math.min(target.scrollWidth - target.clientWidth, target.scrollLeft + stepX));
+        const maxLeft = Math.max(0, target.scrollWidth - target.clientWidth);
+        target.scrollLeft = Math.max(0, Math.min(maxLeft, target.scrollLeft + stepX));
       }
       if (stepY) {
-        target.scrollTop = Math.max(0, Math.min(target.scrollHeight - target.clientHeight, target.scrollTop + stepY));
+        const maxTop = Math.max(0, target.scrollHeight - target.clientHeight);
+        target.scrollTop = Math.max(0, Math.min(maxTop, target.scrollTop + stepY));
+      }
+      if (stepY && target.scrollTop === prevTop && docRoot) {
+        docRoot.scrollTop = Math.max(0, docRoot.scrollTop + stepY);
+      }
+      if (stepX && target.scrollLeft === prevLeft && docRoot) {
+        docRoot.scrollLeft = Math.max(0, docRoot.scrollLeft + stepX);
       }
     }
 
-    const r = !isRoot && typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
-    const px = r ? Math.max(r.left + 10, Math.min(r.right - 10, r.left + r.width * 0.5)) : (innerWidth * 0.5);
-    const py = r ? Math.max(r.top + 10, Math.min(r.bottom - 10, r.top + r.height * 0.5)) : (innerHeight * 0.5);
-    const wheelTarget = (!isRoot ? target : null) || document.elementFromPoint(px, py) || docRoot;
-
-    try {
-      wheelTarget.dispatchEvent(new WheelEvent('wheel', {
-        deltaX: stepX,
-        deltaY: stepY,
-        deltaMode: 0,
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        view: window
-      }));
-    } catch {}
+    sendWheelAndKeys(target, stepX, stepY, isSheet);
   }
 
   function pan2D(dx = 0, dy = 0) {
     const numDx = Number(dx) || 0;
     const numDy = Number(dy) || 0;
-    if (!numDx && !numDy) return;
+    if (!numDx && !numDy) return false;
 
-    const stepX = computeSmoothStep(numDx, innerWidth);
-    const stepY = computeSmoothStep(numDy, innerHeight);
+    const sheetMode = isSpreadsheetPage();
+    const stepX = computeSmoothStep(numDx, innerWidth, sheetMode);
+    const stepY = computeSmoothStep(numDy, innerHeight, sheetMode);
 
     const pdfBox = findDrivePdfScroller();
     if (pdfBox) {
-      applyScrollToTarget(pdfBox, stepX, stepY);
-      return;
+      applyScrollToTarget(pdfBox, stepX, stepY, false);
+      return true;
     }
 
     const { horiz, vert } = findSheetScrollers();
-    if (horiz || vert) {
-      if (stepX && horiz) applyScrollToTarget(horiz, stepX, 0);
-      if (stepY && vert) applyScrollToTarget(vert, 0, stepY);
-      if (stepX && !horiz && vert) applyScrollToTarget(vert, stepX, 0);
-      if (stepY && !vert && horiz) applyScrollToTarget(horiz, 0, stepY);
-      return;
+    if (sheetMode || horiz || vert) {
+      let acted = false;
+      if (stepX && horiz) {
+        const before = horiz.scrollLeft;
+        applyScrollToTarget(horiz, stepX, 0, true);
+        acted = true;
+        if (horiz.scrollLeft === before && stepX) {
+          sendWheelAndKeys(horiz, stepX, 0, true);
+        }
+      } else if (stepX) {
+        const fallbackH = bestScrollContainer(true);
+        applyScrollToTarget(fallbackH, stepX, 0, true);
+        acted = true;
+      }
+
+      if (stepY && vert) {
+        applyScrollToTarget(vert, 0, stepY, true);
+        acted = true;
+      } else if (stepY) {
+        const fallbackV = bestScrollContainer(false);
+        applyScrollToTarget(fallbackV, 0, stepY, true);
+        acted = true;
+      }
+      return acted;
     }
 
     const target = bestScrollContainer(Math.abs(stepX) > Math.abs(stepY));
-    applyScrollToTarget(target, stepX, stepY);
+    applyScrollToTarget(target, stepX, stepY, false);
+    return true;
   }
 
   function applyViewerZoom(cmd) {
     const pdfBox = findDrivePdfScroller();
-    const pages = pdfBox
-      ? pdfBox.querySelectorAll('.ndfHFb-c4YZDc-cYSp0e-tJHJj, .ndfHFb-c4YZDc-NziyQe-LgbsSe-OWXEXe-X9yZQ, img, canvas')
-      : null;
+    if (!pdfBox) return false;
 
-    if (pdfBox && pages && pages.length) {
-      const cur = Number(pdfBox.dataset.tlZoom || '1');
-      const next = cmd.op === 'reset'
-        ? 1
-        : cmd.op === 'set'
-        ? Math.min(2.5, Math.max(0.5, Number(cmd.v) || 1))
-        : Math.min(2.5, Math.max(0.5, Number((cur + (cmd.op === 'out' ? -0.15 : 0.15)).toFixed(2))));
+    const pages = pdfBox.querySelectorAll('.ndfHFb-c4YZDc-cYSp0e-tJHJj, .ndfHFb-c4YZDc-NziyQe-LgbsSe-OWXEXe-X9yZQ, img, canvas');
+    pages.forEach((p) => {
+      p.style.transform = '';
+      p.style.transformOrigin = '';
+      p.style.marginBottom = '';
+      p.style.zoom = '';
+    });
+    pdfBox.dataset.tlZoom = '1';
 
-      pdfBox.dataset.tlZoom = String(next);
-      const prevScrollRatioY = (pdfBox.scrollHeight - pdfBox.clientHeight) > 0
-        ? pdfBox.scrollTop / (pdfBox.scrollHeight - pdfBox.clientHeight)
-        : 0;
-
-      pages.forEach((p) => {
-        // Use transform scale anchored at top-center so top/bottom bounds stay scrollable
-        p.style.zoom = '';
-        p.style.transformOrigin = 'top center';
-        p.style.transform = next === 1 ? '' : `scale(${next})`;
-        p.style.marginBottom = next > 1 ? `${Math.round((next - 1) * (p.getBoundingClientRect().height || 400) * 0.25)}px` : '';
-      });
-
-      // Ensure top of document is never trapped when zooming out or resetting
-      if (next <= 1 || prevScrollRatioY < 0.03) {
-        pdfBox.scrollTop = 0;
-        if (pdfBox.parentElement) pdfBox.parentElement.scrollTop = 0;
-      } else {
-        const maxY = Math.max(0, pdfBox.scrollHeight - pdfBox.clientHeight);
-        pdfBox.scrollTop = Math.min(maxY, prevScrollRatioY * maxY);
-      }
-      return true;
+    if (cmd.op === 'reset') {
+      pdfBox.scrollTop = 0;
+      pdfBox.scrollLeft = 0;
     }
     return false;
   }
+
+  // ---------------------------------------------------------------- Diagnostic Telemetry
+  function tlDiagSnapshot() {
+    const pdfEl = document.querySelector('.ndfHFb-c4YZDc-cYSp0e-DARUcf, .ndfHFb-c4YZDc-s2gQvd');
+    const sheetEl = document.querySelector('.grid-scrollable-wrapper, .waffle-grid-container, [role="grid"]');
+    const active = document.activeElement;
+    const se = document.scrollingElement || document.documentElement;
+
+    const inspectBox = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return {
+        tag: el.tagName,
+        cls: (typeof el.className === 'string' ? el.className : '').slice(0, 80),
+        rect: { w: Math.round(r.width), h: Math.round(r.height) },
+        scroll: { left: Math.round(el.scrollLeft), top: Math.round(el.scrollTop) },
+        bounds: {
+          cw: el.clientWidth, sw: el.scrollWidth,
+          ch: el.clientHeight, sh: el.scrollHeight
+        },
+        overflow: { x: st.overflowX, y: st.overflowY }
+      };
+    };
+
+    return {
+      isTop,
+      href: location.href,
+      inner: { w: innerWidth, h: innerHeight },
+      activeTag: active ? active.tagName : null,
+      activeCls: active && typeof active.className === 'string' ? active.className.slice(0, 60) : null,
+      docScroll: {
+        left: Math.round(se.scrollLeft), top: Math.round(se.scrollTop),
+        sh: se.scrollHeight, ch: se.clientHeight, sw: se.scrollWidth, cw: se.clientWidth
+      },
+      pdfBox: inspectBox(pdfEl),
+      sheetBox: inspectBox(sheetEl)
+    };
+  }
+
+  window.__tlDiag = tlDiagSnapshot;
 
   // ---------------------------------------------------------------- Optional Transparent On-Screen Console D-Pad
   let dpadHost = null;
@@ -675,7 +741,6 @@
     addrEl.textContent = '🔎 ' + addr + '   ·   press ⏎ on the phone to go';
   }
 
-  // Phone touchpad & draw layer run in top frame so coordinates map cleanly across the viewport
   const vmouse = isTop && window.TLMouse ? window.TLMouse({
     openTab: (url) => browser.runtime.sendMessage({ t: 'open-tab', url }),
     nav: (op) => browser.runtime.sendMessage({ t: 'nav', op }),
@@ -690,18 +755,38 @@
       case 'dpad':
         if (isTop) setDpadVisible(typeof c.on === 'boolean' ? c.on : undefined);
         break;
-      case 'zoom':
-        if (isTop && applyViewerZoom(c)) return { handled: true, mode: 'pdf-zoom' };
-        break;
+      case 'zoom': {
+        const zBefore = tlDiagSnapshot();
+        applyViewerZoom(c);
+        const zAfter = tlDiagSnapshot();
+        console.log('[TL-DIAG zoom]', {
+          cmd: c,
+          pdfBefore: zBefore.pdfBox,
+          pdfAfter: zAfter.pdfBox
+        });
+        return { handled: false, mode: 'browser-zoom' };
+      }
       case 'draw':
         if (drawLayer) drawLayer.handle(c);
         break;
       case 'mouse':
         if (vmouse) vmouse.handle(c);
         break;
-      case 'scroll':
-        if (isTop) pan2D(c.dx || 0, c.dy != null ? c.dy : 1);
-        break;
+      case 'scroll': {
+        const before = tlDiagSnapshot();
+        const dx = c.dx || 0;
+        const dy = c.dy != null ? c.dy : 1;
+        const ok = pan2D(dx, dy);
+        const after = tlDiagSnapshot();
+        console.log('[TL-DIAG scroll]', {
+          cmd: c, ok,
+          beforeTop: before.docScroll.top, afterTop: after.docScroll.top,
+          pdfBefore: before.pdfBox?.scroll, pdfAfter: after.pdfBox?.scroll,
+          sheetBefore: before.sheetBox?.scroll, sheetAfter: after.sheetBox?.scroll,
+          snap: after
+        });
+        return { handled: !!ok, mode: 'pan2d-diag' };
+      }
       case 'type':
         if (!typeText(c.text || '') && isTop) { addr += c.text || ''; addrNote(); }
         break;
