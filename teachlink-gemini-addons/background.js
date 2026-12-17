@@ -1,5 +1,5 @@
 // TeachLink Firefox add-on: carries out phone commands in real tabs,
-// controls presentations across all frames (prioritizing /localpresent),
+// controls presentations across all frames (prioritizing /localpresent & /present),
 // routes PDFs to Google Drive /preview for full remote control,
 // and auto-converts Office files to Google Docs/Sheets/Slides
 // with persistent deduplication ledger stored in profile + synced to USB Downloads folder.
@@ -354,43 +354,48 @@ async function dispatchToAllFrames(tabId, payload) {
   }
 
   if (!frames || !frames.length) {
-    await browser.tabs.sendMessage(tabId, payload).catch(() => {});
-    return;
+    try {
+      return await browser.tabs.sendMessage(tabId, payload);
+    } catch {
+      return null;
+    }
   }
 
   const score = (u = '') => {
-    if (/\/localpresent/i.test(u)) return 0;
-    if (/\/present|\/preview|drive\.google\.com\/file/i.test(u)) return 1;
-    if (/docs\.google\.com\/presentation|docs\.google\.com\/spreadsheets/i.test(u)) return 2;
-    return 3;
+    if (/\/localpresent\b/i.test(u)) return 0;
+    if (/\/present\b/i.test(u)) return 1;
+    if (/\/preview\b|drive\.google\.com\/file/i.test(u)) return 2;
+    if (/docs\.google\.com\/presentation|docs\.google\.com\/spreadsheets/i.test(u)) return 3;
+    return 4;
   };
 
-  const hasLocalPresent = frames.some((f) => /\/localpresent/i.test(f.url || ''));
+  const hasLocalPresent = frames.some((f) => /\/localpresent\b/i.test(f.url || ''));
   const sorted = [...frames].sort((a, b) => score(a.url) - score(b.url));
 
   for (const fr of sorted) {
-    if (fr.frameId === 0 && /\/edit/i.test(fr.url || '') && hasLocalPresent) {
+    if (fr.frameId === 0 && /\/edit\b/i.test(fr.url || '') && hasLocalPresent) {
       continue;
     }
     try {
       const res = await browser.tabs.sendMessage(tabId, payload, { frameId: fr.frameId });
       if (res && res.handled) {
-        return;
+        return res;
       }
     } catch { /* frame has no listener or restricted URL */ }
   }
+  return null;
 }
 
 async function dispatchSlideToAllFrames(tabId, op) {
   const now = Date.now();
-  // Single-flight + 500ms lock guarantees a single click/tap can never jump 2 slides
-  if (slideDispatchInFlight || now - lastSlideDispatchTs < 500) return;
+  // Single-flight + 450ms lock guarantees a single click/tap can never jump 2 slides
+  if (slideDispatchInFlight || now - lastSlideDispatchTs < 450) return;
   slideDispatchInFlight = true;
   lastSlideDispatchTs = now;
   try {
     await dispatchToAllFrames(tabId, { cmd: { c: 'slide', op } });
   } finally {
-    setTimeout(() => { slideDispatchInFlight = false; }, 120);
+    setTimeout(() => { slideDispatchInFlight = false; }, 100);
   }
 }
 
@@ -473,12 +478,20 @@ async function handle(msg) {
         }
         break;
       }
+      case 'slide': {
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        await dispatchSlideToAllFrames(t.id, c.op);
+        break;
+      }
       case 'zoom': {
         const t = await activeTab(); if (!t) break;
         if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
-        await dispatchToAllFrames(t.id, { cmd: c });
-        const z = await browser.tabs.getZoom(t.id);
-        await browser.tabs.setZoom(t.id, c.op === 'reset' ? 1 : c.op === 'set' ? Math.min(3, Math.max(0.3, c.v)) : Math.min(3, Math.max(0.3, z + (c.op === 'out' ? -0.1 : 0.1))));
+        const res = await dispatchToAllFrames(t.id, { cmd: c });
+        if (!res || !res.handled) {
+          const z = await browser.tabs.getZoom(t.id);
+          await browser.tabs.setZoom(t.id, c.op === 'reset' ? 1 : c.op === 'set' ? Math.min(3, Math.max(0.3, c.v)) : Math.min(3, Math.max(0.3, z + (c.op === 'out' ? -0.1 : 0.1))));
+        }
         break;
       }
       case 'media': {
