@@ -117,7 +117,10 @@ $userJs += "`r`nuser_pref(`"browser.download.dir`", `"$downloadsJs`");`r`n"
 # The TeachLink add-on (signed copy preferred; the unsigned copy works in Developer Edition).
 $extDir = Join-Path $profile 'extensions'
 New-Item -ItemType Directory -Force -Path $extDir | Out-Null
-$xpi = @('firefox\teachlink-signed.xpi', 'firefox\teachlink.xpi') | ForEach-Object { Join-Path $kit $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+# Use the newest add-on file in the kit (signed or the unsigned test build), so an old copy left
+# on the USB never wins over a new one.
+$xpi = @('firefox\teachlink-signed.xpi', 'firefox\teachlink.xpi') | ForEach-Object { Join-Path $kit $_ } | Where-Object { Test-Path $_ } |
+  Sort-Object { (Get-Item $_).LastWriteTimeUtc } -Descending | Select-Object -First 1
 if ($xpi) { Copy-Item -Force $xpi (Join-Path $extDir 'teachlink@teachlink.app.xpi') }
 
 # Does this PC have Microsoft Office? (read-only registry check)

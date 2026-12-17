@@ -57,8 +57,22 @@ object Transfers {
         io.launch { stream(Hub.approvedViewers(), name, bytes.size.toLong(), mime, purpose) { bytes.inputStream() } }
     }
 
+    // "Show on PC": first ask each PC whether it already has this file on its USB. A PC with the
+    // TeachLink add-on answers within a moment; then the file opens from the USB and nothing is sent.
+    private val offers = ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<Boolean>>()
+    fun onHave(v: Viewer, xid: Int, have: Boolean) { offers.remove("${v.id}|$xid")?.complete(have) }
+    private fun pcHasIt(v: Viewer, name: String, size: Long, mime: String): Boolean {
+        if (size <= 0) return false
+        val xid = nextId.getAndIncrement()
+        val f = java.util.concurrent.CompletableFuture<Boolean>()
+        offers["${v.id}|$xid"] = f
+        v.send(JSONObject().put("t", "file-offer").put("xid", xid).put("name", name).put("size", size).put("mime", mime))
+        return try { f.get(3, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { false } finally { offers.remove("${v.id}|$xid") }
+    }
+
     private fun stream(to: List<Viewer>, name: String, size: Long, mime: String, purpose: String, open: () -> InputStream) {
         to.forEach { v ->
+            if (purpose == "show" && pcHasIt(v, name, size, mime)) return@forEach
             if (!v.bulkOpen) { relay(v, name, size, mime, purpose, open); return@forEach }
             val peer = v.peer ?: return@forEach
             val xid = nextId.getAndIncrement()

@@ -92,13 +92,9 @@ fun RemoteScreen(modifier: Modifier) {
             }
         }
 
+        ScrollSection()
+
         Section("Page on the PC", "Needs the TeachLink add-on in the USB's Firefox for pages other than the TeachLink tab.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PadButton("", Icons.Default.KeyboardArrowUp, Modifier.weight(1f)) { sendCmd(Commands.scroll(-1)) }
-                PadButton("", Icons.Default.KeyboardArrowDown, Modifier.weight(1f)) { sendCmd(Commands.scroll(1)) }
-                PadButton("", Icons.Default.ZoomOut, Modifier.weight(1f)) { sendCmd(Commands.zoom("out")) }
-                PadButton("", Icons.Default.ZoomIn, Modifier.weight(1f)) { sendCmd(Commands.zoom("in")) }
-            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PadButton("", Icons.AutoMirrored.Filled.ArrowBack, Modifier.weight(1f)) { sendCmd(Commands.tab("back")) }
                 PadButton("", Icons.AutoMirrored.Filled.ArrowForward, Modifier.weight(1f)) { sendCmd(Commands.tab("forward")) }
@@ -111,22 +107,9 @@ fun RemoteScreen(modifier: Modifier) {
                 PadButton("TeachLink", null, Modifier.weight(1f)) { sendCmd(Commands.tab("home")) }
                 PadButton("", Icons.Default.Close, Modifier.weight(1f)) { sendCmd(Commands.tab("close")) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PadButton("Prev slide/page", null, Modifier.weight(1f)) { sendCmd(Commands.media("prev")) }
-                PadButton("Next slide/page", null, Modifier.weight(1f)) { sendCmd(Commands.media("next")) }
-            }
         }
 
-        Section("Mouse pad", "Slide one finger to move the pointer on the PC. Tap = click, tap twice = double-click, " +
-            "hold or two-finger tap = right-click, two fingers up/down = scroll. Click a text box, then type below.") {
-            MousePad()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PadButton("Left", null, Modifier.weight(1f)) { sendCmd(Commands.mouseClick("left")) }
-                PadButton("Double", null, Modifier.weight(1f)) { sendCmd(Commands.mouseClick("double")) }
-                PadButton("Right", null, Modifier.weight(1f)) { sendCmd(Commands.mouseClick("right")) }
-                PadButton("Center", null, Modifier.weight(1f)) { sendCmd(Commands.mouse("center")) }
-            }
-        }
+        MouseSection()
 
         Section("Type on the PC", "Goes into the box you clicked on the PC page. If no box is selected, it works like the address bar: press ⏎ to go to that website or search. (Firefox's own address bar can't take typing from the phone.)") {
             OutlinedTextField(
@@ -171,76 +154,6 @@ fun RemoteScreen(modifier: Modifier) {
  * Touchpad for the PC pointer. Moves are batched (about 40 a second) with gentle acceleration,
  * so slow moves are precise and quick flicks cross the whole screen.
  */
-@Composable
-private fun MousePad() {
-    var speed by remember { mutableStateOf(1f) }
-    var lastTapAt by remember { mutableLongStateOf(0L) }
-    Box(
-        Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF1E293B))
-            .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val first = awaitFirstDown(requireUnconsumed = false)
-                    val startAt = first.uptimeMillis
-                    var maxFingers = 1
-                    var travelled = 0f
-                    var accX = 0f; var accY = 0f; var accScroll = 0f
-                    var lastSend = startAt
-                    var lastMoveAt = startAt
-                    var rightSent = false
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val down = ev.changes.filter { it.pressed }
-                        if (down.isEmpty()) break
-                        maxFingers = maxOf(maxFingers, down.size)
-                        val now = ev.changes.first().uptimeMillis
-                        if (down.size >= 2) {
-                            val dy = down.map { it.position.y - it.previousPosition.y }.average().toFloat()
-                            accScroll += dy; travelled += kotlin.math.abs(dy)
-                        } else if (maxFingers == 1) {
-                            val c = down.first()
-                            val dx = c.position.x - c.previousPosition.x
-                            val dy = c.position.y - c.previousPosition.y
-                            val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                            travelled += dist
-                            val dt = (now - lastMoveAt).coerceAtLeast(1).toFloat()
-                            lastMoveAt = now
-                            val v = dist / density / dt                    // dp per ms
-                            val gain = speed * (1f + (v * 1.6f).coerceAtMost(3f))
-                            accX += dx / density * gain; accY += dy / density * gain
-                            // Long press without moving = right-click.
-                            if (!rightSent && travelled < slop && now - startAt > 650) {
-                                rightSent = true; sendCmd(Commands.mouseClick("right"))
-                            }
-                        }
-                        ev.changes.forEach { it.consume() }
-                        if (now - lastSend >= 25) {
-                            if (accX != 0f || accY != 0f) { sendCmd(Commands.mouseMove(accX, accY)); accX = 0f; accY = 0f }
-                            if (kotlin.math.abs(accScroll) >= 2f) { sendCmd(Commands.mouseScroll(-accScroll / density * 2f)); accScroll = 0f }
-                            lastSend = now
-                        }
-                    }
-                    if (accX != 0f || accY != 0f) sendCmd(Commands.mouseMove(accX, accY))
-                    if (kotlin.math.abs(accScroll) >= 2f) sendCmd(Commands.mouseScroll(-accScroll / density * 2f))
-                    val end = System.currentTimeMillis()
-                    val held = android.os.SystemClock.uptimeMillis() - startAt
-                    if (!rightSent && travelled < slop * 1.5f && held < 400) {
-                        if (maxFingers >= 2) sendCmd(Commands.mouseClick("right"))
-                        else if (end - lastTapAt < 350) { sendCmd(Commands.mouseClick("double")); lastTapAt = 0L }
-                        else { sendCmd(Commands.mouseClick("left")); lastTapAt = end }
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) { Text("Mouse pad", color = Color(0xFF64748B), style = MaterialTheme.typography.bodySmall) }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Pointer speed", style = MaterialTheme.typography.bodySmall)
-        listOf("Slow" to 0.6f, "Normal" to 1f, "Fast" to 1.6f).forEach { (label, v) ->
-            FilterChip(selected = speed == v, onClick = { speed = v }, label = { Text(label) })
-        }
-    }
-}
-
 @Composable
 private fun LaserPad() {
     var last by remember { mutableLongStateOf(0L) }

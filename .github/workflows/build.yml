@@ -59,21 +59,23 @@ jobs:
         with: { node-version: "22" }
       - name: Check JavaScript
         run: |
-          for f in web/viewer.js web/vmouse.js web/draw.js firefox-addon/*.js usb/TeachLink/start.js geckobrowser/teachlink.user.js; do node --check "$f"; done
-          cmp web/draw.js firefox-addon/draw.js || { echo "::error::web/draw.js and firefox-addon/draw.js must be identical"; exit 1; }
-          cmp web/vmouse.js firefox-addon/vmouse.js || { echo "::error::web/vmouse.js and firefox-addon/vmouse.js must be identical"; exit 1; }
+          for f in web/viewer.js web/vmouse.js web/draw.js teachlink-gemini-addons/*.js usb/TeachLink/start.js geckobrowser/teachlink.user.js; do node --check "$f"; done
+          cmp web/draw.js teachlink-gemini-addons/draw.js || { echo "::error::web/draw.js and teachlink-gemini-addons/draw.js must be identical"; exit 1; }
+          cmp web/vmouse.js teachlink-gemini-addons/vmouse.js || { echo "::error::web/vmouse.js and teachlink-gemini-addons/vmouse.js must be identical"; exit 1; }
           cd worker && npm ci && npm test
       - name: Package the Firefox add-on
         run: |
           mkdir -p dist
-          # A fresh version number each build so Mozilla will sign it.
-          jq --arg v "1.0.${{ github.run_number }}" '.version = $v' firefox-addon/manifest.json > m.json && mv m.json firefox-addon/manifest.json
-          (cd firefox-addon && zip -qr ../dist/teachlink.xpi .)
-      - name: Sign the add-on with Mozilla (only if AMO keys are set)
-        if: env.AMO_JWT_ISSUER != ''
+          # The add-on lives in teachlink-gemini-addons/. A fresh version number each build.
+          jq --arg v "1.0.${{ github.run_number }}" '.version = $v' teachlink-gemini-addons/manifest.json > m.json && mv m.json teachlink-gemini-addons/manifest.json
+          (cd teachlink-gemini-addons && zip -qr ../dist/teachlink.xpi .)
+      # Testing stage: the USB kit uses the UNSIGNED add-on (the USB's Firefox allows it).
+      # Set the repository variable SIGN_XPI to "true" to sign with Mozilla again.
+      - name: Sign the add-on with Mozilla (only if SIGN_XPI is "true" and AMO keys are set)
+        if: env.AMO_JWT_ISSUER != '' && vars.SIGN_XPI == 'true'
         continue-on-error: true
         run: |
-          npx --yes web-ext@8 sign --source-dir firefox-addon --artifacts-dir dist/signed --channel unlisted \
+          npx --yes web-ext@8 sign --source-dir teachlink-gemini-addons --artifacts-dir dist/signed --channel unlisted \
             --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" --timeout 900000
           cp dist/signed/*.xpi dist/teachlink-signed.xpi
       - name: Assemble TeachLinkUSB.zip

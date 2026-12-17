@@ -1,5 +1,9 @@
 // TeachLink drawing layer: pen, marker (highlighter), line, arrow, box, circle and eraser on top
-// of any page. Drawn from the PC mouse (TeachLink page) or from the phone's draw pad.
+// of any page. Drawn from the PC mouse (TeachLink page) or from the phone's draw pad. Strokes are
+// kept as fractions of the screen, so they stay in place when the window is resized, and can be undone.
+//
+// Used by the TeachLink viewer page (web/draw.js) and the Firefox add-on (teachlink-gemini-addons/draw.js).
+// Keep the two copies identical (CI checks this).
 'use strict';
 (function () {
   if (window.TLDraw) return;
@@ -8,6 +12,8 @@
     opts = opts || {};
     const strokes = [];
     let cv = null, g = null, wrap = null, bar = null, grip = null, live = null, mouseOn = false, bg = '';
+    // Where the board sits, as fractions of the screen. Full screen by default; as a window it can be
+    // moved and resized from the phone, or with the PC mouse (drag the top bar / the corner).
     const frame = { x: 0, y: 0, w: 1, h: 1 };
     const isFull = () => frame.w >= 0.999 && frame.h >= 0.999;
     const style = { tool: 'pen', color: '#ef4444', width: 5 };
@@ -33,6 +39,7 @@
       dragger(grip, (dx, dy, f0) => { frame.w = clamp(f0.w + dx, 0.15, 1 - frame.x); frame.h = clamp(f0.h + dy, 0.15, 1 - frame.y); });
       applyFrame();
       g = cv.getContext('2d');
+      // Keep the drawing surface the size of its box (a canvas doesn't stretch by itself).
       if (window.ResizeObserver) new ResizeObserver(() => size()).observe(cv);
       size();
     }
@@ -50,6 +57,7 @@
       wrap.style.outline = full || bg ? 'none' : '3px dashed #6366f1';
       bar.style.display = grip.style.display = full ? 'none' : 'flex';
     }
+    // PC mouse: drag the board's bar or corner.
     function dragger(el, fn) {
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault(); e.stopPropagation(); el.setPointerCapture && el.setPointerCapture(e.pointerId);
@@ -114,10 +122,12 @@
     function redraw() {
       if (!g) return;
       const r = box(); g.clearRect(0, 0, r.width, r.height);
+      // Whiteboard mode: a plain light background covers the page underneath.
       if (bg) { g.save(); g.fillStyle = bg; g.fillRect(0, 0, r.width, r.height); g.restore(); }
       strokes.forEach(paint); if (live && live.tool !== 'eraser') paint(live);
     }
 
+    // Eraser: removes whole strokes that pass near the point.
     function eraseAt(x, y) {
       const r = box(), px = x * r.width, py = y * r.height, near = 18;
       for (let i = strokes.length - 1; i >= 0; i--) {
@@ -153,6 +163,7 @@
     }
     function show(on) { ensure(); wrap.style.display = on ? 'block' : 'none'; }
 
+    // PC mouse drawing (TeachLink page's Draw button).
     function onDown(e) { if (!mouseOn) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); const r = box(); start((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, style); }
     function onMove(e) { if (!mouseOn || !live) return; const r = box(); move([[(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]]); }
     function onUp() { if (mouseOn) end(); }
@@ -168,9 +179,13 @@
       clear() { strokes.length = 0; live = null; redraw(); },
       show,
       count: () => strokes.length,
+      // '' draws over the screen; a colour (e.g. '#ffffff', '#fdf6e3') gives a blank board.
       setBoard(color) { ensure(); bg = /^#[0-9a-f]{3,8}$/i.test(color || '') ? color : ''; if (bg) show(true); applyFrame(); redraw(); },
       board: () => bg,
+      // Board size and place: {x, y, w, h} as fractions of the screen; {x:0,y:0,w:1,h:1} = full screen.
       setFrame, frame: () => ({ ...frame }),
+      // Commands from the phone: op = start (x, y, tool, color, width), move (pts), end, undo, clear, hide,
+      // board (color), frame (x, y, w, h).
       handle(c) {
         switch (c.op) {
           case 'start': start(+c.x, +c.y, c); break;

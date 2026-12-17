@@ -25,6 +25,7 @@
   ],
   "background": {
     "scripts": [
+      "files-db.js",
       "background.js"
     ]
   },

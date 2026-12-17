@@ -39,3 +39,13 @@ When you close TeachLink's Firefox, TeachLink saves a backup of your Firefox dat
 If Windows says the USB is still in use, or something hangs, double-click **EJECT_TEACHLINK.bat** on the USB. It closes TeachLink's Firefox normally (it only force-stops it after 20 seconds), waits for the backup to finish, then ejects. A File Explorer window showing the USB also keeps it "in use": close it first.
 
 If you ever pull the USB out too early, TeachLink checks Firefox's data next time and restores the last good backup by itself.
+
+## Files from the phone
+
+With the TeachLink add-on, every file in the phone's TeachLink folder (the one synced with Google Drive) is copied to the USB by itself, into **Downloads/TeachLink/Shared**. New Drive files arrive within about a minute while TeachLink is connected.
+
+When you tap **Show on PC** for a file, it opens in its **own new tab**. If the USB already has it, it opens straight from there (nothing is sent again); if not, it is copied to the USB first and then opened. Pictures, PDFs, videos, text and CSV open in TeachLink's file tab, which the phone's Scroll and zoom buttons control (up, down, left, right, page, zoom, next/previous page). Word, Excel and PowerPoint open as their Google Docs, Sheets or Slides version in a new tab (or in the PC's Office, if you chose that on the phone).
+
+## Add-on (testing stage)
+
+The USB kit currently uses the **unsigned** add-on (`teachlink.xpi`). The USB's Firefox is set to allow it. To go back to Mozilla-signed builds, set the repository variable `SIGN_XPI` to `true`.

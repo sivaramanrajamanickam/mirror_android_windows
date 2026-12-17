@@ -183,7 +183,8 @@ function onCtl(m) {
     case 'status': onStatus(m); break;
     case 'toast': toast(m.msg, m.ok ? 'ok' : 'bad'); break;
     case 'apps': renderApps(m.list || []); break;
-    case 'fs-list': renderFolder(m.files || []); break;
+    case 'fs-list': renderFolder(m.files || []); syncFolder(m.files || []); break;
+    case 'file-offer': fileOffer(m); break;
     case 'gdoc': openUrl(m.url); toast(`Opened the Google version of “${m.name}”`, 'ok'); break;
   }
 }
@@ -222,6 +223,8 @@ window.addEventListener('message', (e) => {
   else if (m.t === 'pc-event') send({ t: 'pc', ev: m.ev });
   else if (m.t === 'local') runLocal(m.cmd); // the add-on says the TeachLink tab is in front
   else if (m.t === 'toast') toast(m.msg, m.kind || '');
+  else if (m.t === 'cache-has-reply') { const r = cacheWait.get(m.req); if (r) { cacheWait.delete(m.req); r(m.have || []); } }
+  else if (m.t === 'file-stored') onStored(m);
 });
 function toExt(msg) { window.postMessage({ tl: 'to-ext', msg }, '*'); }
 setTimeout(() => { if (!ext) $('#extNote').textContent = 'Tip: install the TeachLink Firefox add-on (USB kit) so the phone can scroll, type and use the camera in other tabs too.'; }, 2500);
@@ -273,8 +276,8 @@ function runLocal(c) {
     case 'mouse': localMouse.handle(c); break;
     case 'draw': draw.handle(c); break;
     case 'scroll':
-      if (view === 'file' && pdfDoc) { c.dy > 0 ? pdfGo(1) : pdfGo(-1); }
-      else if (view === 'file') $('#fileBox').scrollBy({ top: c.dy * innerHeight * 0.7, behavior: 'smooth' });
+      if (view === 'file' && pdfDoc && +c.dy) { c.dy > 0 ? pdfGo(1) : pdfGo(-1); }
+      else if (view === 'file') $('#fileBox').scrollBy({ top: (+c.dy || 0) * innerHeight * 0.15, left: (+c.dx || 0) * innerWidth * 0.15, behavior: 'smooth' });
       else if (view === 'player') ytCmd({ op: c.dy > 0 ? 'vol' : 'vol', v: c.dy > 0 ? -10 : 10 });
       break;
     case 'zoom': mediaCmd(c.op === 'out' ? 'zoomout' : c.op === 'reset' ? 'zoomreset' : 'zoomin'); break;
@@ -373,10 +376,64 @@ let lastFile = null; const gallery = []; let galleryIdx = -1;
 
 function fileDone(f) {
   const blob = new Blob(f.parts, { type: f.mime || 'application/octet-stream' });
+  // With the add-on: keep every file on the USB (Downloads/TeachLink/Shared) and open it in its own tab.
+  if (ext && ext.files && ['show', 'sync', 'download'].includes(f.purpose)) { keepFile(blob, f); return; }
   if (f.purpose === 'download') { saveBlob(blob, f.name); toast(`Saved “${f.name}” to the USB Downloads folder`, 'ok'); return; }
   if (f.purpose && f.purpose.startsWith('import-')) { importData(f.purpose.slice(7), blob, f.name); return; }
   showFile(blob, f.name, f.mime);
 }
+
+// ------------------------------------------------------------------ files kept on the USB (add-on)
+const cacheWait = new Map(); let cacheReq = 1;
+function cacheHas(items) {
+  return new Promise((ok) => {
+    const req = cacheReq++; cacheWait.set(req, ok);
+    toExt({ t: 'cache-has', req, items: items.map((f) => ({ name: f.name, size: f.size })) });
+    setTimeout(() => { if (cacheWait.delete(req)) ok([]); }, 8000);
+  });
+}
+async function keepFile(blob, f) {
+  const office = OFFICE[ext_(f.name)];
+  const open = f.purpose === 'show' && !office;
+  toExt({ t: 'file-store', name: f.name, size: f.size, mime: f.mime || blob.type, purpose: f.purpose, open, buffer: await blob.arrayBuffer() });
+  if (f.purpose === 'show' && office) officeFile(blob, f.name, office);  // Word/Excel/PowerPoint: Google version (or PC Office) in a new tab
+  if (f.purpose === 'download') toast(`Saved “${f.name}” to the USB (Downloads/TeachLink/Shared)`, 'ok');
+}
+function onStored(m) {
+  if (m.purpose === 'sync' && syncing && syncing.name === m.name) { clearTimeout(syncing.timer); syncing = null; nextSync(); }
+}
+// The phone asks first whether this PC already has the file; if so it opens from the USB copy.
+async function fileOffer(m) {
+  let have = false;
+  if (ext && ext.files) have = !!(await cacheHas([m]))[0];
+  send({ t: 'file-have', xid: m.xid, have });
+  if (!have) return;
+  const office = OFFICE[ext_(m.name)];
+  if (office) officeFile(null, m.name, office);
+  else { toExt({ t: 'open-cached', name: m.name, size: m.size }); toast(`Opened “${m.name}” from the USB`, 'ok', 2500); }
+}
+// Copy the phone's shared folder (the Google Drive "TeachLink" folder) to the USB, one file at a time.
+const syncList = []; let syncing = null, syncAsked = 0;
+async function syncFolder(files) {
+  if (!ext || !ext.files || !files.length) return;
+  const have = await cacheHas(files);
+  const directLink = bulk && bulk.readyState === 'open';
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (have[i] || syncList.some((q) => q.name === f.name) || (syncing && syncing.name === f.name)) continue;
+    if (!directLink && f.size > 25e6) continue;  // through the internet server only up to 25 MB
+    syncList.push(f);
+  }
+  nextSync();
+}
+function nextSync() {
+  if (syncing || !syncList.length) return;
+  const f = syncList.shift();
+  syncing = { name: f.name, timer: setTimeout(() => { syncing = null; nextSync(); }, 5 * 60 * 1000) };
+  send({ t: 'fs-get', name: f.name, purpose: 'sync' });
+}
+// Check the phone folder again now and then, so new Drive files arrive on their own.
+setInterval(() => { if (ext && ext.files && welcomed && !syncing && !syncList.length) send({ t: 'fs-list' }); }, 60000);
 
 function saveBlob(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
@@ -423,7 +480,7 @@ function officeFile(blob, name, kind) {
   const hasLocal = officeHere.includes(kind);
   const mode = phone.officeMode || 'auto';
   const useLocal = hasLocal && (mode === 'local' || (mode === 'auto' && kind !== 'p'));
-  const local = () => { saveBlob(blob, name); card(name, `Opening in ${appName} on this PC. (The phone can’t control ${appName}.)`, [[`Use ${gName} instead`, google]]); };
+  const local = () => { if (!blob) { toast(`“${name}” is in Downloads/TeachLink/Shared on the USB`, 'ok'); return; } saveBlob(blob, name); card(name, `Opening in ${appName} on this PC. (The phone can’t control ${appName}.)`, [[`Use ${gName} instead`, google]]); };
   const google = () => { send({ t: 'gdoc', name }); card(name, `Opening as ${gName}… (needs Google Drive connected in TeachLink)`, hasLocal ? [[`Open in ${appName} instead`, local]] : []); };
   useLocal ? local() : google();
 }

@@ -314,7 +314,8 @@ browser.downloads.onChanged.addListener(async (delta) => {
 
   const [item] = await browser.downloads.search({ id: delta.id });
   if (!item || !item.filename) return;
-  if (/TeachLink[\\/](Recordings|converted-ledger\.json)/i.test(item.filename)) return;
+  // Files synced from the phone's shared folder are already in Google Drive: don't upload them again.
+  if (/TeachLink[\\/](Recordings|Shared|converted-ledger\.json)/i.test(item.filename)) return;
 
   const cleanName = item.filename.split(/[\\/]/).pop();
   const ext = fileExtension(cleanName);
@@ -401,7 +402,7 @@ async function dispatchSlideToAllFrames(tabId, op) {
 
 // ------------------------------------------------------------------ Runtime Messaging
 browser.runtime.onMessage.addListener((m, sender) => {
-  if (m.t === 'viewer-hello') { viewerTab = sender.tab.id; return Promise.resolve({ version: VERSION }); }
+  if (m.t === 'viewer-hello') { viewerTab = sender.tab.id; return Promise.resolve({ version: VERSION, files: true }); }
   if (m.t === 'from-viewer') { if (sender.tab) viewerTab = sender.tab.id; handle(m.msg); return; }
   if (m.t === 'open-tab' && /^https?:/i.test(m.url || '')) {
     openFastTab(m.url, sender.tab ? sender.tab.windowId : undefined);
@@ -460,8 +461,16 @@ browser.tabs.onRemoved.addListener((id) => {
 });
 
 async function handle(msg) {
+  if (msg.t === 'file-store') return storeFile(msg).catch((e) => toast('Couldn’t keep “' + msg.name + '”: ' + e.message, 'bad'));
+  if (msg.t === 'cache-has') return cacheHas(msg).catch(() => toViewer({ t: 'cache-has-reply', req: msg.req, have: [] }));
+  if (msg.t === 'open-cached') return openCached(msg).catch((e) => toast('Couldn’t open “' + msg.name + '”: ' + e.message, 'bad'));
   if (msg.t !== 'cmd') return;
   const c = msg.cmd;
+  // A file tab from the phone (picture, PDF...) is an add-on page: it gets its commands directly.
+  if (FILE_CMDS.has(c.c)) {
+    const t = await activeTab().catch(() => null);
+    if (t && t.url && t.url.startsWith(FILE_PAGE)) { browser.runtime.sendMessage({ to: 'file', tabId: t.id, cmd: c }).catch(() => {}); return; }
+  }
   try {
     switch (c.c) {
       case 'open': {
@@ -522,7 +531,14 @@ async function handle(msg) {
         await dispatchToAllFrames(t.id, { cmd: c });
         break;
       }
-      case 'type': case 'click': case 'find': case 'laser': case 'mouse': case 'draw': {
+      case 'laser': case 'mouse': case 'draw': {
+        // The pointer, laser and drawing live in the top frame only: send there straight away.
+        const t = await activeTab(); if (!t) break;
+        if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
+        await browser.tabs.sendMessage(t.id, { cmd: c }, { frameId: 0 }).catch(() => toast('This page doesn’t allow remote control (browser or store pages).', 'bad'));
+        break;
+      }
+      case 'type': case 'click': case 'find': {
         const t = await activeTab(); if (!t) break;
         if (t.id === viewerTab) { toViewer({ t: 'local', cmd: c }); break; }
         await dispatchToAllFrames(t.id, { cmd: c });
@@ -571,6 +587,57 @@ async function follow(c) {
   if (followTab == null) return;
   if (c.op === 'zoom') { await browser.tabs.setZoom(followTab, Math.min(3, Math.max(0.3, c.v || 1))); return; }
   await browser.tabs.sendMessage(followTab, { cmd: c }).catch(() => {});
+}
+
+// ------------------------------------------------------------------ files from the phone
+// Every file the phone sends is kept (files-db.js) and saved to the USB's Downloads/TeachLink/Shared.
+// "Show on PC" opens it in its own new tab (file.html); if it is already here, the phone doesn't
+// send it again. Files in the phone's shared folder (synced with Google Drive) are copied over
+// in the background, so they are ready on the USB before you need them.
+const FILE_PAGE = browser.runtime.getURL('file.html');
+const FILE_CMDS = new Set(['scroll', 'zoom', 'media', 'slide', 'key', 'mouse', 'draw']);
+const safeName = (n) => String(n || 'file').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').slice(0, 180);
+
+async function onDisk(rec) {
+  if (rec.downloadId == null) return false;
+  const [d] = await browser.downloads.search({ id: rec.downloadId }).catch(() => []);
+  return !!(d && d.exists !== false && d.state === 'complete');
+}
+async function saveToUsb(rec) {
+  const url = URL.createObjectURL(rec.blob);
+  try {
+    rec.downloadId = await browser.downloads.download({ url, filename: 'TeachLink/Shared/' + safeName(rec.name), conflictAction: 'overwrite', saveAs: false });
+  } finally { setTimeout(() => URL.revokeObjectURL(url), 120000); }
+  await TLFiles.put(rec);
+}
+async function storeFile(m) {
+  const key = TLFiles.keyOf(m.name, m.size);
+  const blob = new Blob([m.buffer], { type: m.mime || 'application/octet-stream' });
+  const old = await TLFiles.get(key);
+  const rec = { key, name: m.name, size: m.size, mime: m.mime || '', blob, saved: Date.now(), used: Date.now(), downloadId: old ? old.downloadId : null };
+  await TLFiles.put(rec);
+  if (!(await onDisk(rec))) await saveToUsb(rec);
+  TLFiles.prune().catch(() => {});
+  if (m.open) await openFileTab(key);
+  toViewer({ t: 'file-stored', name: m.name, size: m.size, purpose: m.purpose || '' });
+}
+async function cacheHas(m) {
+  const have = [];
+  for (const it of m.items || []) {
+    const rec = await TLFiles.get(TLFiles.keyOf(it.name, it.size));
+    if (!rec) { have.push(false); continue; }
+    if (!(await onDisk(rec))) await saveToUsb(rec).catch(() => {});  // deleted from the USB: put it back
+    have.push(true);
+  }
+  toViewer({ t: 'cache-has-reply', req: m.req, have });
+}
+async function openFileTab(key) {
+  await openFastTab(FILE_PAGE + '?k=' + encodeURIComponent(key));
+}
+async function openCached(m) {
+  const key = TLFiles.keyOf(m.name, m.size);
+  if (!(await TLFiles.get(key))) throw new Error('not on this PC yet');
+  await openFileTab(key);
 }
 
 // ------------------------------------------------------------------ browser data from GeckoBrowser

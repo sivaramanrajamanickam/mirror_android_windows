@@ -23,6 +23,7 @@ user_pref("browser.download.folderList", 2);
 user_pref("browser.download.useDownloadDir", true);
 user_pref("browser.download.always_ask_before_handling_new_types", false);
 user_pref("browser.download.manager.addToRecentDocs", false);
+user_pref("browser.download.alwaysOpenPanel", false);   // files synced from the phone arrive quietly
 
 // Classroom video: let YouTube and phone sound start without an extra click.
 user_pref("media.autoplay.default", 0);

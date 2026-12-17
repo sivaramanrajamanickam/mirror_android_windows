@@ -282,7 +282,8 @@ object Hub {
             }
             "fs-list" -> { SharedFolder.refresh(); v.send(folderJson()) }
             "fs-del" -> { SharedFolder.delete(m.optString("name")); v.send(folderJson()) }
-            "fs-get" -> Transfers.sendFile(v, m.optString("name"), "download")
+            "fs-get" -> Transfers.sendFile(v, m.optString("name"), m.optString("purpose", "download").takeIf { it == "sync" } ?: "download")
+            "file-have" -> Transfers.onHave(v, m.optInt("xid"), m.optBoolean("have"))
             "mirror" -> if (m.optBoolean("on")) requestMirror(v) else ScreenMirror.stopNow()
             "status" -> v.send(statusJson())
             "gdoc" -> {

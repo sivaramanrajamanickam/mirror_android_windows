@@ -2,7 +2,7 @@
 // of any page. Drawn from the PC mouse (TeachLink page) or from the phone's draw pad. Strokes are
 // kept as fractions of the screen, so they stay in place when the window is resized, and can be undone.
 //
-// Used by the TeachLink viewer page (web/draw.js) and the Firefox add-on (firefox-addon/draw.js).
+// Used by the TeachLink viewer page (web/draw.js) and the Firefox add-on (teachlink-gemini-addons/draw.js).
 // Keep the two copies identical (CI checks this).
 'use strict';
 (function () {

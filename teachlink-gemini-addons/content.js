@@ -23,7 +23,7 @@
     });
     browser.runtime.sendMessage({ t: 'viewer-hello' }).then((r) => {
       if (r && r.version !== undefined) {
-        window.postMessage({ tl: 'from-ext', msg: { t: 'ext-hello', version: r.version } }, '*');
+        window.postMessage({ tl: 'from-ext', msg: { t: 'ext-hello', version: r.version, files: !!r.files } }, '*');
       }
     }).catch(() => {});
   }

@@ -19,6 +19,8 @@ object Commands {
 
     fun tab(op: String) = cmd("tab", "op" to op)
     fun scroll(dy: Int) = cmd("scroll", "dy" to dy)
+    /** Scroll in any direction: ±1 is a short step, ±5 about a screen. dx = left/right, dy = up/down. */
+    fun scroll(dx: Int, dy: Int) = cmd("scroll", "dx" to dx, "dy" to dy)
     fun zoom(op: String) = cmd("zoom", "op" to op)
     fun type(text: String) = cmd("type", "text" to text)
     fun key(k: String) = cmd("key", "key" to k)
@@ -32,7 +34,10 @@ object Commands {
     /** Touchpad pointer on the PC page. op = move (dx, dy), click (b = left/right/double), scroll (dy), center, hide. */
     fun mouseMove(dx: Float, dy: Float) = cmd("mouse", "op" to "move", "dx" to Math.round(dx * 10) / 10.0, "dy" to Math.round(dy * 10) / 10.0)
     fun mouseClick(button: String) = cmd("mouse", "op" to "click", "b" to button)
-    fun mouseScroll(dy: Float) = cmd("mouse", "op" to "scroll", "dy" to Math.round(dy).toInt())
+    fun mouseScroll(dy: Float, dx: Float = 0f) = cmd("mouse", "op" to "scroll", "dy" to Math.round(dy).toInt(), "dx" to Math.round(dx).toInt())
+    /** Press / release the left button (drag, select text, move sliders), like holding a real mouse button. */
+    fun mouseDown() = cmd("mouse", "op" to "down", "b" to "left")
+    fun mouseUp() = cmd("mouse", "op" to "up", "b" to "left")
     fun mouse(op: String) = cmd("mouse", "op" to op)
     /** Drawing layer on the PC: start (x, y fractions + tool/colour/width), move (batched points), end, undo, clear, hide, board. */
     fun drawStart(x: Float, y: Float, tool: String, color: String, width: Int) =
