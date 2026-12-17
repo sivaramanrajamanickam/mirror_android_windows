@@ -90,8 +90,8 @@ jobs:
         run: |
           mkdir -p kit/TeachLinkUSB
           cp -r usb/. kit/TeachLinkUSB/
-          cp dist/teachlink.xpi kit/TeachLinkUSB/TeachLink/firefox/
-          [ -f dist/teachlink-signed.xpi ] && cp dist/teachlink-signed.xpi kit/TeachLinkUSB/TeachLink/firefox/ || true
+          # Signed build: only the signed add-on goes in the kit; otherwise the unsigned test build.
+          if [ -f dist/teachlink-signed.xpi ]; then cp dist/teachlink-signed.xpi kit/TeachLinkUSB/TeachLink/firefox/; else cp dist/teachlink.xpi kit/TeachLinkUSB/TeachLink/firefox/; fi
           if [ -n "$CLOUD" ]; then sed -i "s#cloudUrl: \"\"#cloudUrl: \"$CLOUD\"#" kit/TeachLinkUSB/TeachLink/config.js; fi
           cp docs/USB_KIT.md kit/TeachLinkUSB/README.txt
           (cd kit && zip -qr ../dist/TeachLinkUSB.zip TeachLinkUSB)
