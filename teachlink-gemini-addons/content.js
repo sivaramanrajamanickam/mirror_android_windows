@@ -1,13 +1,16 @@
 // TeachLink content script: bridges the TeachLink page, and acts on ordinary pages
-// (controlled 2D scroll/pan, slide-by-slide control across /present & /localpresent,
-// optional transparent D-pad, laser, Follow me) when the phone asks. Shows the REC badge in the top frame.
+// (controlled 2D scroll/pan, reliable all-frame slide control across /present,
+// /localpresent & embedded presentation iframes via DOM click/pointer dispatch,
+// optional transparent D-pad, laser, Follow me). Shows the REC badge in the top frame.
 'use strict';
 (() => {
   if (window.__teachLinkContentLoaded) return;
   window.__teachLinkContentLoaded = true;
 
   const isTop = (window.top === window);
-  const isPresentFrame = /\/(present|localpresent|preview)\b/i.test(location.href);
+  const hrefLower = (location.href || '').toLowerCase();
+  const isPresentFrame = /\/(localpresent|present|preview)\b/i.test(hrefLower);
+  const isLocalPresentFrame = /\/localpresent\b/i.test(hrefLower);
 
   // ---------------------------------------------------------------- TeachLink page bridge (top frame only)
   const isPrivateHost = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname) && location.port === '8765';
@@ -18,8 +21,11 @@
       if (e.source !== window || !e.data || e.data.tl !== 'to-ext') return;
       browser.runtime.sendMessage({ t: 'from-viewer', msg: e.data.msg });
     });
-    browser.runtime.sendMessage({ t: 'viewer-hello' }).then((r) =>
-      window.postMessage({ tl: 'from-ext', msg: { t: 'ext-hello', version: r.version } }, '*'));
+    browser.runtime.sendMessage({ t: 'viewer-hello' }).then((r) => {
+      if (r && r.version !== undefined) {
+        window.postMessage({ tl: 'from-ext', msg: { t: 'ext-hello', version: r.version } }, '*');
+      }
+    }).catch(() => {});
   }
 
   browser.runtime.onMessage.addListener((m) => {
@@ -42,7 +48,7 @@
   function key(k, target) {
     const codeVal = k === ' ' ? 'Space' : k;
     const kc = KEY_CODES[k] || (k && k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
-    const el = target || document.activeElement || document.body || document;
+    const el = target || document.activeElement || document.body || document.documentElement;
     if (!el) return;
     for (const type of ['keydown', 'keyup']) {
       const ev = new KeyboardEvent(type, {
@@ -59,33 +65,49 @@
   function isVisible(el) {
     if (!el || typeof el.getBoundingClientRect !== 'function') return false;
     const r = el.getBoundingClientRect();
-    if (r.width < 6 || r.height < 6) return false;
+    if (r.width < 4 || r.height < 4) return false;
     const st = getComputedStyle(el);
     return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
   }
 
-  function dispatchRealDomClick(el) {
+  function dispatchRealDomClick(el, customX, customY) {
     if (!el) return false;
+    try {
+      window.focus();
+    } catch {}
     if (typeof el.focus === 'function') {
       try { el.focus({ preventScroll: true }); } catch {}
     }
     const r = el.getBoundingClientRect();
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
-    const common = {
+    const x = typeof customX === 'number' ? customX : (r.left + r.width / 2);
+    const y = typeof customY === 'number' ? customY : (r.top + r.height / 2);
+    const screenX = x + (window.screenX || 0);
+    const screenY = y + (window.screenY || 0);
+
+    const downInit = {
       bubbles: true, cancelable: true, composed: true, view: window,
-      clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons: 1
+      clientX: x, clientY: y, screenX, screenY, button: 0, buttons: 1, detail: 1
     };
+    const upInit = {
+      bubbles: true, cancelable: true, composed: true, view: window,
+      clientX: x, clientY: y, screenX, screenY, button: 0, buttons: 0, detail: 1
+    };
+
     if (window.PointerEvent) {
-      el.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+      try {
+        el.dispatchEvent(new PointerEvent('pointerdown', { ...downInit, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+      } catch {}
     }
-    el.dispatchEvent(new MouseEvent('mousedown', common));
-    const upCommon = { ...common, buttons: 0 };
+    try { el.dispatchEvent(new MouseEvent('mousedown', downInit)); } catch {}
+
     if (window.PointerEvent) {
-      el.dispatchEvent(new PointerEvent('pointerup', { ...upCommon, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+      try {
+        el.dispatchEvent(new PointerEvent('pointerup', { ...upInit, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+      } catch {}
     }
-    el.dispatchEvent(new MouseEvent('mouseup', upCommon));
-    el.dispatchEvent(new MouseEvent('click', { ...upCommon, detail: 1 }));
+    try { el.dispatchEvent(new MouseEvent('mouseup', upInit)); } catch {}
+    try { el.dispatchEvent(new MouseEvent('click', upInit)); } catch {}
+
     if (typeof el.click === 'function') {
       try { el.click(); } catch {}
     }
@@ -94,8 +116,20 @@
 
   function findGoogleSlidesNavButton(isNext) {
     const exactSelectors = isNext
-      ? ['.punch-viewer-nav-next', '[aria-label="Next slide"]', '[aria-label="Next (→)"]', '[data-tooltip="Next slide"]']
-      : ['.punch-viewer-nav-prev', '[aria-label="Previous slide"]', '[aria-label="Previous (←)"]', '[data-tooltip="Previous slide"]'];
+      ? [
+          '.punch-viewer-nav-next',
+          '.punch-viewer-navbar-next',
+          '[aria-label="Next slide"]',
+          '[aria-label="Next (→)"]',
+          '[data-tooltip="Next slide"]'
+        ]
+      : [
+          '.punch-viewer-nav-prev',
+          '.punch-viewer-navbar-prev',
+          '[aria-label="Previous slide"]',
+          '[aria-label="Previous (←)"]',
+          '[data-tooltip="Previous slide"]'
+        ];
 
     for (const sel of exactSelectors) {
       for (const node of document.querySelectorAll(sel)) {
@@ -104,7 +138,6 @@
       }
     }
 
-    // Fallback for localized or labeled next/previous controls inside /present or /localpresent
     for (const node of document.querySelectorAll('button, [role="button"]')) {
       if (node.closest('#tl-dpad-host') || !isVisible(node)) continue;
       const meta = (
@@ -125,11 +158,12 @@
   function findPresentationStage() {
     const stageSelectors = [
       '.punch-viewer-content',
+      '.punch-viewer-container',
       '.punch-viewer-page-wrapper',
       '.punch-viewer-svgpage',
       '.punch-present-iframe',
-      'canvas',
-      '[role="presentation"]'
+      '[role="presentation"]',
+      'canvas'
     ];
     let best = null;
     let bestArea = 0;
@@ -138,57 +172,80 @@
         if (el.closest('#tl-dpad-host') || !isVisible(el)) continue;
         const r = el.getBoundingClientRect();
         const area = r.width * r.height;
-        if (area > bestArea && r.width >= 160 && r.height >= 100) {
+        if (area > bestArea && r.width >= 80 && r.height >= 60) {
           bestArea = area;
           best = el;
         }
       }
     }
-    return best;
+    return best || document.body || document.documentElement;
+  }
+
+  function clickStageForSlide(isNext) {
+    const stage = findPresentationStage();
+    if (!stage) return false;
+    const r = stage.getBoundingClientRect();
+    const hasRect = r.width >= 20 && r.height >= 20;
+    const clickX = hasRect ? r.left + (isNext ? r.width * 0.72 : r.width * 0.28) : (innerWidth * (isNext ? 0.72 : 0.28));
+    const clickY = hasRect ? r.top + r.height * 0.5 : (innerHeight * 0.5);
+    const hitEl = (typeof document.elementFromPoint === 'function' && !stage.closest?.('#tl-dpad-host'))
+      ? (document.elementFromPoint(clickX, clickY) || stage)
+      : stage;
+    const target = hitEl && !hitEl.closest?.('#tl-dpad-host') ? hitEl : stage;
+    return dispatchRealDomClick(target, clickX, clickY);
   }
 
   function isSlidesContext() {
     return (
       isPresentFrame ||
-      /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
+      isLocalPresentFrame ||
+      /docs\.google\.com\/presentation|slides|embed/i.test(hrefLower) ||
       !!document.querySelector('iframe[src*="localpresent"], iframe[src*="present"], .punch-viewer-content, .punch-viewer-svgpage')
     );
   }
 
   let lastFrameStepTs = 0;
 
-  function clickOrStepInThisFrame(dir) {
-    if (dir !== 'next' && dir !== 'prev') return false;
-    const isNext = (dir === 'next');
+  function stepPresentFrame(dir) {
+    if (dir !== 'next' && dir !== 'prev') return { handled: false, frameUrl: location.href };
+    const now = Date.now();
+    if (now - lastFrameStepTs < 200) {
+      return { handled: true, mode: 'debounced', frameUrl: location.href };
+    }
+    lastFrameStepTs = now;
 
+    const isNext = dir === 'next';
     const navBtn = findGoogleSlidesNavButton(isNext);
     if (navBtn) {
       dispatchRealDomClick(navBtn);
-      return true;
+      return { handled: true, mode: 'present-nav-button', frameUrl: location.href };
     }
 
-    if (isPresentFrame) {
-      const stage = findPresentationStage();
-      if (stage && typeof stage.focus === 'function') {
-        try { stage.focus({ preventScroll: true }); } catch {}
-      }
-      key(isNext ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
-      return true;
+    if (clickStageForSlide(isNext)) {
+      key(isNext ? 'ArrowRight' : 'ArrowLeft', document.activeElement || findPresentationStage());
+      return { handled: true, mode: 'present-stage-click', frameUrl: location.href };
     }
 
-    return false;
+    key(isNext ? 'ArrowRight' : 'ArrowLeft', findPresentationStage());
+    return { handled: true, mode: 'present-key-fallback', frameUrl: location.href };
+  }
+
+  function clickOrStepInThisFrame(dir) {
+    if (dir !== 'next' && dir !== 'prev') return false;
+    const res = stepPresentFrame(dir);
+    return !!(res && res.handled);
   }
 
   function stepSlideInCurrentFrame(dir) {
     if (dir !== 'next' && dir !== 'prev') return { handled: false, frameUrl: location.href };
 
     const now = Date.now();
-    if (now - lastFrameStepTs < 220) {
+    if (now - lastFrameStepTs < 200) {
       return { handled: true, mode: 'debounced', frameUrl: location.href };
     }
 
     // In the top /edit shell, defer to any /present or /localpresent iframe first
-    if (isTop && /docs\.google\.com\/presentation\/.*\/edit/i.test(location.href) &&
+    if (isTop && /docs\.google\.com\/presentation\/.*\/edit/i.test(hrefLower) &&
         document.querySelector('iframe[src*="localpresent"], iframe[src*="present"]')) {
       try {
         window.postMessage({ source: 'teachlink', tlStep: dir }, '*');
@@ -201,41 +258,19 @@
       return { handled: true, mode: 'routed-to-present-iframe', frameUrl: location.href };
     }
 
-    if (isPresentFrame) {
-      lastFrameStepTs = now;
-      const navBtn = findGoogleSlidesNavButton(dir === 'next');
-      if (navBtn) {
-        dispatchRealDomClick(navBtn);
-        return { handled: true, mode: 'present-dom-button', frameUrl: location.href };
-      }
-      const stage = findPresentationStage();
-      if (stage && typeof stage.focus === 'function') {
-        try { stage.focus({ preventScroll: true }); } catch {}
-      }
-      key(dir === 'next' ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
-      return { handled: true, mode: 'present-arrow', frameUrl: location.href };
+    if (isPresentFrame || isLocalPresentFrame) {
+      return stepPresentFrame(dir);
     }
 
     const isSlidesFrame =
-      /docs\.google\.com\/presentation|slides|embed/i.test(location.href) ||
+      /docs\.google\.com\/presentation|slides|embed/i.test(hrefLower) ||
       !!document.querySelector('.punch-viewer-content, .punch-viewer-nav-next, .punch-viewer-nav-prev, .punch-viewer-svgpage');
 
     if (!isSlidesFrame && isTop) {
       return { handled: false, frameUrl: location.href };
     }
 
-    lastFrameStepTs = now;
-    const clicked = clickOrStepInThisFrame(dir);
-    if (clicked) {
-      return { handled: true, mode: 'slides-dom-button', frameUrl: location.href };
-    }
-
-    const stage = findPresentationStage();
-    if (stage && typeof stage.focus === 'function') {
-      try { stage.focus({ preventScroll: true }); } catch {}
-    }
-    key(dir === 'next' ? 'ArrowRight' : 'ArrowLeft', stage || document.body);
-    return { handled: true, mode: 'single-arrow', frameUrl: location.href };
+    return stepPresentFrame(dir);
   }
 
   window.addEventListener('message', (event) => {
@@ -392,12 +427,14 @@
     if (!isTop) return;
     dpadVisible = typeof force === 'boolean' ? force : !dpadVisible;
     stopDpadHold();
+    window.removeEventListener('mouseup', stopDpadHold, true);
+    window.removeEventListener('blur', stopDpadHold, true);
+
     if (!dpadVisible) {
       if (dpadHost) dpadHost.remove();
       dpadHost = null;
       return;
     }
-    if (dpadHost && document.contains(dpadHost)) return;
     if (dpadHost) {
       dpadHost.remove();
       dpadHost = null;
@@ -501,6 +538,7 @@
   function editable(el) {
     return el && (el.isContentEditable || (el.tagName === 'TEXTAREA') || (el.tagName === 'INPUT' && !/^(password|checkbox|radio|file|submit|button)$/i.test(el.type)));
   }
+
   function typeText(text) {
     const el = document.activeElement;
     if (!editable(el)) return false;
@@ -509,6 +547,18 @@
       el.dispatchEvent(new Event('input', { bubbles: true }));
     }
     return true;
+  }
+
+  let addr = '', addrEl = null;
+  function addrNote() {
+    if (!isTop) return;
+    if (!addr) { if (addrEl) addrEl.remove(); addrEl = null; return; }
+    if (!addrEl) {
+      addrEl = document.createElement('div');
+      addrEl.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1e1b4b;color:#fff;padding:12px 18px;border-radius:14px;font:18px system-ui;box-shadow:0 8px 30px #0008;max-width:80vw';
+      document.documentElement.append(addrEl);
+    }
+    addrEl.textContent = '🔎 ' + addr + '   ·   press ⏎ on the phone to go';
   }
 
   // Phone touchpad & draw layer run in top frame so coordinates map cleanly across the viewport
@@ -527,7 +577,7 @@
         if (isTop) setDpadVisible(typeof c.on === 'boolean' ? c.on : undefined);
         break;
       case 'zoom':
-        if (isTop) applyViewerZoom(c);
+        if (isTop && applyViewerZoom(c)) return { handled: true, mode: 'pdf-zoom' };
         break;
       case 'draw':
         if (drawLayer) drawLayer.handle(c);
@@ -633,20 +683,8 @@
     sh.querySelector('.s').textContent = rec.video ? 'Class is being recorded' : `Photo every ${rec.interval >= 60 ? rec.interval / 60 + ' min' : rec.interval + 's'}`;
   }
 
-  let addr = '', addrEl = null;
-  function addrNote() {
-    if (!isTop) return;
-    if (!addr) { if (addrEl) addrEl.remove(); addrEl = null; return; }
-    if (!addrEl) {
-      addrEl = document.createElement('div');
-      addrEl.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1e1b4b;color:#fff;padding:12px 18px;border-radius:14px;font:18px system-ui;box-shadow:0 8px 30px #0008;max-width:80vw';
-      document.documentElement.append(addrEl);
-    }
-    addrEl.textContent = '🔎 ' + addr + '   ·   press ⏎ on the phone to go';
-  }
-
   if (isTop) {
-    browser.storage.local.get('rec').then(({ rec }) => badge(rec));
+    browser.storage.local.get('rec').then(({ rec }) => badge(rec)).catch(() => {});
     browser.storage.onChanged.addListener((ch) => { if (ch.rec) badge(ch.rec.newValue); });
   }
 })();
