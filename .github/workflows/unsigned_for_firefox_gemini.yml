@@ -1,0 +1,50 @@
+name: build_unsigned_firefox_testing
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Extension version (e.g. 1.0.25)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-teachlink-firefox:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set extension version
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION="1.0.${{ github.run_number }}"
+          fi
+          jq --arg v "$VERSION" '.version = $v' teachlink-gemini-addons/manifest.json > m.json
+          mv m.json teachlink-gemini-addons/manifest.json
+          echo "Building unsigned version: $VERSION"
+
+      - name: Lint extension (optional sanity check)
+        run: |
+          npx --yes web-ext@latest lint \
+            --source-dir teachlink-gemini-addons \
+            --warnings-as-errors false || true
+
+      - name: Build unsigned extension package
+        run: |
+          mkdir -p tmp-unsigned-build
+          npx --yes web-ext@latest build \
+            --source-dir teachlink-gemini-addons \
+            --artifacts-dir tmp-unsigned-build \
+            --overwrite-dest
+
+      - name: Upload unsigned build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-teachlink-firefox-build
+          path: tmp-unsigned-build/*.zip
+          if-no-files-found: error
